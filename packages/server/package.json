@@ -17,7 +17,7 @@
     "postal-mime": "^2.7.2"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "^0.8.47",
+    "@cloudflare/vitest-pool-workers": "^0.8.71",
     "@cloudflare/workers-types": "^4.20250702.0",
     "typescript": "^5.9.3",
     "vitest": "^3.2.6",
