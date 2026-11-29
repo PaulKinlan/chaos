@@ -62,23 +62,28 @@ When modifying `packages/server/`:
 
 1. **Run `npm run typecheck` (in `packages/server/`)** — TypeScript strict check (`tsc --noEmit`) must pass across `src/`, `test/`, and `tests/`.
 2. **Run unit & Cloudflare Workers tests** — `npm test` in `packages/server/` (runs both `vitest.unit.config.ts` and `@cloudflare/vitest-pool-workers` in `vitest.config.ts`).
-3. **Run conformance tests** — start the server locally (`npm run dev` via Wrangler) or target a deployed Worker, then run:
+3. **Run conformance tests** — start the server locally (`npm run dev` via Wrangler, which passes `--compatibility-date 2026-11-11`) or target a deployed Worker, then run:
    ```bash
    cd packages/server && RELAY_URL=http://localhost:8787 npm run test:conformance
    ```
    All conformance tests must pass. If your change breaks a test, fix the server OR update the test (and document why).
-4. **Update `docs/relay-openapi.yaml`** if you:
+4. **Verify deployment packaging** — run `npx wrangler deploy --dry-run` in `packages/server/` and `npm ci --ignore-scripts --dry-run` at repo root.
+5. **Cloudflare Workers provisioning checklist** (for production / new deployments in `packages/server/`):
+   - Create R2 bucket: `npx wrangler r2 bucket create chaos-attachments`
+   - Required secrets: `npx wrangler secret put CHAOS_ADMIN_KEY`, `npx wrangler secret put CHAOS_ENCRYPTION_KEY`
+   - Optional email secrets/vars: `npx wrangler secret put RESEND_API_KEY`, `npx wrangler secret put RESEND_WEBHOOK_SECRET`, and `CHAOS_EMAIL_DOMAIN` in `wrangler.jsonc` (`vars`)
+6. **Update `docs/relay-openapi.yaml`** if you:
    - Add, remove, or rename an endpoint
    - Change request/response schemas
    - Modify authentication requirements
    - Change rate limits
    - Add new channel types
-5. **Update conformance tests** (`packages/server/tests/conformance/`) if you:
+7. **Update conformance tests** (`packages/server/tests/conformance/`) if you:
    - Add new endpoints (add test coverage)
    - Change existing endpoint behaviour (update assertions)
    - Modify auth flow
    - Change the WebSocket protocol
-6. **Update `docs/api.md`** for any endpoint changes
+8. **Update `docs/api.md`** for any endpoint changes
 
 The relay server is a public protocol. Third-party clients and servers depend on it being stable and well-documented. Every change must keep the spec, tests, and implementation in sync.
 

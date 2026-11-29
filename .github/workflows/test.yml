@@ -76,12 +76,17 @@ jobs:
         run: npm run test:workers
         working-directory: packages/server
 
+      - name: Wrangler deploy dry-run
+        run: npx wrangler deploy --dry-run
+        working-directory: packages/server
+
       - name: Start local Cloudflare Workers relay for conformance tests
         working-directory: packages/server
         run: |
-          npx wrangler dev --port 8787 \
+          npx wrangler dev --port 8787 --compatibility-date 2026-11-11 \
             --var CHAOS_ADMIN_KEY:test \
             --var CHAOS_ENCRYPTION_KEY:ci-test-encryption-key \
+            --var CHAOS_PUBLIC_URL:http://localhost:8787 \
             > /tmp/wrangler-dev.log 2>&1 &
           for i in $(seq 1 30); do
             if curl -sf http://localhost:8787/health >/dev/null; then

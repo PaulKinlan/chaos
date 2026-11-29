@@ -2,7 +2,7 @@
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "chaos-relay",
   "main": "src/worker.ts",
-  "compatibility_date": "2026-11-01",
+  "compatibility_date": "2026-11-29",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "routes": [
@@ -15,6 +15,9 @@
       "enabled": true,
       "head_sampling_rate": 1,
       "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true
     }
   },
   "durable_objects": {
