@@ -305,7 +305,7 @@ export function createSystemTools(): ToolSet {
       })),
       execute: async ({ category }: { category?: string }) => {
         const checks: Record<string, string[]> = {
-          dev: ['git', 'node', 'npm', 'npx', 'python3', 'python', 'pip', 'cargo', 'go', 'java', 'gcc', 'make', 'cmake', 'docker', 'deno', 'bun'],
+          dev: ['git', 'node', 'npm', 'npx', 'python3', 'python', 'pip', 'cargo', 'go', 'java', 'gcc', 'make', 'cmake', 'docker', 'wrangler', 'bun'],
           web: ['curl', 'wget', 'httpie', 'chromium', 'google-chrome', 'firefox'],
           media: ['ffmpeg', 'ffprobe', 'convert', 'identify', 'sox', 'inkscape'],
           data: ['jq', 'yq', 'sqlite3', 'psql', 'mysql', 'redis-cli', 'mongosh'],

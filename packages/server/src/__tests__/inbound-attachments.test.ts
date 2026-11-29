@@ -1,7 +1,4 @@
-import {
-  assertEquals,
-  assertRejects,
-} from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { expect, test } from "vitest";
 import {
   buildResendInboundAttachmentRefs,
   downloadInboundAttachment,
@@ -16,30 +13,28 @@ import { extractTelegramInboundAttachments } from "../channels/telegram.ts";
 import type { UserSession } from "../auth.ts";
 import { addInboundAttachmentRef, getInboundAttachmentRef } from "../store.ts";
 
-Deno.test("inbound attachment metadata is sanitized and bounded", () => {
-  assertEquals(sanitizeInboundFilename("../../etc/passwd"), "passwd");
-  assertEquals(sanitizeInboundFilename("..\\evil\u0000.png"), "evil.png");
-  assertEquals(sanitizeMimeType("IMAGE/PNG; charset=x"), "image/png");
-  assertEquals(sanitizeMimeType("not a mime"), "application/octet-stream");
+test("inbound attachment metadata is sanitized and bounded", () => {
+  expect(sanitizeInboundFilename("../../etc/passwd")).toBe("passwd");
+  expect(sanitizeInboundFilename("..\\evil\u0000.png")).toBe("evil.png");
+  expect(sanitizeMimeType("IMAGE/PNG; charset=x")).toBe("image/png");
+  expect(sanitizeMimeType("not a mime")).toBe("application/octet-stream");
   const item = publicAttachment("../photo.png", "image/png", 42);
-  assertEquals(item.filename, "photo.png");
-  assertEquals(item.kind, "image");
-  assertEquals(item.size, 42);
+  expect(item.filename).toBe("photo.png");
+  expect(item.kind).toBe("image");
+  expect(item.size).toBe(42);
 });
 
-Deno.test("readBoundedResponse rejects declared and streamed oversize bodies", async () => {
-  await assertRejects(
-    () =>
-      readBoundedResponse(
-        new Response("x", {
-          headers: {
-            "content-length": String(MAX_INBOUND_ATTACHMENT_BYTES + 1),
-          },
-        }),
-      ),
-    Error,
-    "exceeds",
-  );
+test("readBoundedResponse rejects declared and streamed oversize bodies", async () => {
+  await expect(
+    readBoundedResponse(
+      new Response("x", {
+        headers: {
+          "content-length": String(MAX_INBOUND_ATTACHMENT_BYTES + 1),
+        },
+      }),
+    ),
+  ).rejects.toThrow("exceeds");
+
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(new Uint8Array(4));
@@ -47,64 +42,68 @@ Deno.test("readBoundedResponse rejects declared and streamed oversize bodies", a
       controller.close();
     },
   });
-  await assertRejects(
-    () => readBoundedResponse(new Response(stream), 7),
-    Error,
+  await expect(readBoundedResponse(new Response(stream), 7)).rejects.toThrow(
     "exceeds",
   );
+
   const exact = await readBoundedResponse(
     new Response(new Uint8Array([1, 2, 3])),
     3,
   );
-  assertEquals([...exact], [1, 2, 3]);
+  expect([...exact]).toEqual([1, 2, 3]);
 });
 
-Deno.test("Telegram extraction chooses largest photo and keeps bounded media", () => {
-  const refs = extractTelegramInboundAttachments({
-    message_id: 9,
-    chat: { id: 1, type: "private" },
-    date: 1,
-    photo: [
-      { file_id: "small", file_size: 10, width: 10, height: 10 },
-      { file_id: "large", file_size: 20, width: 20, height: 20 },
-    ],
-    document: {
-      file_id: "doc",
-      file_name: "../../notes.txt",
-      mime_type: "text/plain",
-      file_size: 30,
+test("Telegram extraction chooses largest photo and keeps bounded media", () => {
+  const refs = extractTelegramInboundAttachments(
+    {
+      message_id: 9,
+      chat: { id: 1, type: "private" },
+      date: 1,
+      photo: [
+        { file_id: "small", file_size: 10, width: 10, height: 10 },
+        { file_id: "large", file_size: 20, width: 20, height: 20 },
+      ],
+      document: {
+        file_id: "doc",
+        file_name: "../../notes.txt",
+        mime_type: "text/plain",
+        file_size: 30,
+      },
     },
-  }, "channel-1");
-  assertEquals(refs.length, 2);
-  assertEquals(refs[0].provider, "telegram");
-  if (refs[0].provider === "telegram") assertEquals(refs[0].fileId, "large");
-  assertEquals(refs[1].attachment.filename, "notes.txt");
-});
-
-Deno.test("Telegram extraction drops oversize media and caps count at three", () => {
-  const refs = extractTelegramInboundAttachments({
-    message_id: 10,
-    chat: { id: 1, type: "private" },
-    date: 1,
-    document: {
-      file_id: "too-large",
-      file_size: MAX_INBOUND_ATTACHMENT_BYTES + 1,
-    },
-    video: { file_id: "video", file_size: 1 },
-    audio: { file_id: "audio", file_size: 1 },
-    voice: { file_id: "voice", file_size: 1 },
-    animation: { file_id: "animation", file_size: 1 },
-  }, "channel-1");
-  assertEquals(refs.length, 3);
-  assertEquals(
-    refs.some((ref) =>
-      ref.provider === "telegram" && ref.fileId === "too-large"
-    ),
-    false,
+    "channel-1",
   );
+  expect(refs).toHaveLength(2);
+  expect(refs[0].provider).toBe("telegram");
+  if (refs[0].provider === "telegram") expect(refs[0].fileId).toBe("large");
+  expect(refs[1].attachment.filename).toBe("notes.txt");
 });
 
-Deno.test("Resend descriptors are sanitized, bounded, and capped", () => {
+test("Telegram extraction drops oversize media and caps count at three", () => {
+  const refs = extractTelegramInboundAttachments(
+    {
+      message_id: 10,
+      chat: { id: 1, type: "private" },
+      date: 1,
+      document: {
+        file_id: "too-large",
+        file_size: MAX_INBOUND_ATTACHMENT_BYTES + 1,
+      },
+      video: { file_id: "video", file_size: 1 },
+      audio: { file_id: "audio", file_size: 1 },
+      voice: { file_id: "voice", file_size: 1 },
+      animation: { file_id: "animation", file_size: 1 },
+    },
+    "channel-1",
+  );
+  expect(refs).toHaveLength(3);
+  expect(
+    refs.some(
+      (ref) => ref.provider === "telegram" && ref.fileId === "too-large",
+    ),
+  ).toBe(false);
+});
+
+test("Resend descriptors are sanitized, bounded, and capped", () => {
   const refs = buildResendInboundAttachmentRefs(
     [
       { id: "a", filename: "../../a.png", size: 3, content_type: "image/png" },
@@ -120,23 +119,22 @@ Deno.test("Resend descriptors are sanitized, bounded, and capped", () => {
     "email-id",
     "channel-id",
   );
-  assertEquals(refs.length, 3);
-  assertEquals(refs[0].attachment.filename, "a.png");
-  assertEquals(
-    refs.some((ref) =>
-      ref.provider === "resend" && ref.providerAttachmentId === "oversize"
+  expect(refs).toHaveLength(3);
+  expect(refs[0].attachment.filename).toBe("a.png");
+  expect(
+    refs.some(
+      (ref) =>
+        ref.provider === "resend" && ref.providerAttachmentId === "oversize",
     ),
-    false,
-  );
-  assertEquals(
-    refs.every((ref) =>
-      ref.provider === "resend" && ref.emailId === "email-id"
+  ).toBe(false);
+  expect(
+    refs.every(
+      (ref) => ref.provider === "resend" && ref.emailId === "email-id",
     ),
-    true,
-  );
+  ).toBe(true);
 });
 
-Deno.test("Telegram attachment retrieval performs getFile then a bounded download", async () => {
+test("Telegram attachment retrieval performs getFile then a bounded download", async () => {
   const calls: string[] = [];
   const fetchImpl = (async (input: string | URL | Request) => {
     const url = String(input);
@@ -155,41 +153,49 @@ Deno.test("Telegram attachment retrieval performs getFile then a bounded downloa
     userId: "user",
     apiKey: "key",
     createdAt: new Date().toISOString(),
-    channels: [{
-      id: "channel",
-      type: "telegram",
-      direction: "bidirectional",
-      agentId: "agent",
-      enabled: true,
-      metadata: { botTokenPlain: "test-token" },
-    }],
+    channels: [
+      {
+        id: "channel",
+        type: "telegram",
+        direction: "bidirectional",
+        agentId: "agent",
+        enabled: true,
+        metadata: { botTokenPlain: "test-token" },
+      },
+    ],
   };
   const attachment = publicAttachment("photo.jpg", "image/jpeg", 3);
-  const response = await downloadInboundAttachment(session, {
-    provider: "telegram",
-    channelId: "channel",
-    fileId: "provider-id",
-    attachment,
-  }, fetchImpl);
-  assertEquals([...new Uint8Array(await response.arrayBuffer())], [1, 2, 3]);
-  assertEquals(calls.length, 2);
-  assertEquals(calls[0].endsWith("/bottest-token/getFile"), true);
-  assertEquals(calls[1].endsWith("/bottest-token/photos/x.jpg"), true);
+  const response = await downloadInboundAttachment(
+    session,
+    {
+      provider: "telegram",
+      channelId: "channel",
+      fileId: "provider-id",
+      attachment,
+    },
+    fetchImpl,
+  );
+  expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([1, 2, 3]);
+  expect(calls).toHaveLength(2);
+  expect(calls[0].endsWith("/bottest-token/getFile")).toBe(true);
+  expect(calls[1].endsWith("/bottest-token/photos/x.jpg")).toBe(true);
 });
 
-Deno.test("Resend attachment list and retrieval do not expose or persist signed URLs", async () => {
+test("Resend attachment list and retrieval do not expose or persist signed URLs", async () => {
   const calls: string[] = [];
   const fetchImpl = (async (input: string | URL | Request) => {
     const url = String(input);
     calls.push(url);
     if (url.endsWith("/attachments")) {
       return Response.json({
-        data: [{
-          id: "att-provider",
-          filename: "mail.png",
-          size: 3,
-          content_type: "image/png",
-        }],
+        data: [
+          {
+            id: "att-provider",
+            filename: "mail.png",
+            size: 3,
+            content_type: "image/png",
+          },
+        ],
       });
     }
     if (url.startsWith("https://inbound-cdn.resend.com/")) {
@@ -210,32 +216,42 @@ Deno.test("Resend attachment list and retrieval do not expose or persist signed 
     }
     return new Response("not found", { status: 404 });
   }) as typeof fetch;
-  Deno.env.set("RESEND_API_KEY", "test-only");
+
+  const prev = process.env.RESEND_API_KEY;
+  process.env.RESEND_API_KEY = "test-only";
   try {
     const listed = await listResendAttachments("email-id", fetchImpl);
-    assertEquals(listed.length, 1);
+    expect(listed).toHaveLength(1);
     const attachment = publicAttachment("mail.png", "image/png", 3);
-    const response = await downloadInboundAttachment({
-      userId: "user",
-      apiKey: "key",
-      createdAt: new Date().toISOString(),
-      channels: [],
-    }, {
-      provider: "resend",
-      channelId: "channel",
-      emailId: "email-id",
-      providerAttachmentId: "att-provider",
-      attachment,
-    }, fetchImpl);
-    assertEquals([...new Uint8Array(await response.arrayBuffer())], [9, 8, 7]);
-    assertEquals(calls.length, 3);
-    assertEquals(calls[2].startsWith("https://inbound-cdn.resend.com/"), true);
+    const response = await downloadInboundAttachment(
+      {
+        userId: "user",
+        apiKey: "key",
+        createdAt: new Date().toISOString(),
+        channels: [],
+      },
+      {
+        provider: "resend",
+        channelId: "channel",
+        emailId: "email-id",
+        providerAttachmentId: "att-provider",
+        attachment,
+      },
+      fetchImpl,
+    );
+    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([9, 8, 7]);
+    expect(calls).toHaveLength(3);
+    expect(calls[2].startsWith("https://inbound-cdn.resend.com/")).toBe(true);
   } finally {
-    Deno.env.delete("RESEND_API_KEY");
+    if (prev === undefined) {
+      delete process.env.RESEND_API_KEY;
+    } else {
+      process.env.RESEND_API_KEY = prev;
+    }
   }
 });
 
-Deno.test("attachment refs are bound to user, message, and attachment ids", async () => {
+test("attachment refs are bound to user, message, and attachment ids", async () => {
   const userId = crypto.randomUUID();
   const messageId = crypto.randomUUID();
   const attachment = publicAttachment("x.bin", "application/octet-stream", 1);
@@ -246,20 +262,16 @@ Deno.test("attachment refs are bound to user, message, and attachment ids", asyn
     attachment,
   };
   await addInboundAttachmentRef(userId, messageId, ref);
-  assertEquals(
+  expect(
     await getInboundAttachmentRef(userId, messageId, attachment.id),
-    ref,
-  );
-  assertEquals(
+  ).toEqual(ref);
+  expect(
     await getInboundAttachmentRef("other-user", messageId, attachment.id),
-    undefined,
-  );
-  assertEquals(
+  ).toBeUndefined();
+  expect(
     await getInboundAttachmentRef(userId, "other-message", attachment.id),
-    undefined,
-  );
-  assertEquals(
+  ).toBeUndefined();
+  expect(
     await getInboundAttachmentRef(userId, messageId, "other-attachment"),
-    undefined,
-  );
+  ).toBeUndefined();
 });

@@ -1,18 +1,25 @@
 // Simple in-memory rate limiter for the relay server
 // Tracks requests per key per sliding window
 
-interface WindowEntry {
+export interface WindowEntry {
   count: number;
   resetAt: number;
 }
 
 export class RateLimiter {
-  private windows: Map<string, WindowEntry> = new Map();
+  private windows: Map<string, WindowEntry>;
   private cleanupInterval: ReturnType<typeof setInterval> | null = null;
+  private lastCleanup = Date.now();
 
-  constructor() {
-    // Clean up expired windows every 5 minutes
-    this.cleanupInterval = setInterval(() => this.cleanup(), 5 * 60_000);
+  constructor(options?: {
+    windows?: Map<string, WindowEntry>;
+    autoCleanup?: boolean;
+  }) {
+    this.windows = options?.windows ?? new Map();
+    if (options?.autoCleanup) {
+      // Optional periodic cleanup for long-lived callers
+      this.cleanupInterval = setInterval(() => this.cleanup(), 5 * 60_000);
+    }
   }
 
   /**
@@ -25,6 +32,9 @@ export class RateLimiter {
    */
   check(key: string, limit: number, windowMs: number): boolean {
     const now = Date.now();
+    if (now - this.lastCleanup >= 60_000 || this.windows.size > 2000) {
+      this.cleanup(now);
+    }
     const entry = this.windows.get(key);
 
     if (!entry || now >= entry.resetAt) {
@@ -62,8 +72,8 @@ export class RateLimiter {
   /**
    * Remove expired window entries
    */
-  private cleanup(): void {
-    const now = Date.now();
+  private cleanup(now = Date.now()): void {
+    this.lastCleanup = now;
     for (const [key, entry] of this.windows) {
       if (now >= entry.resetAt) {
         this.windows.delete(key);

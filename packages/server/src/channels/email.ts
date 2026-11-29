@@ -15,7 +15,15 @@ import type { ReplyAttachment } from "./responder.ts";
 import {
   buildResendInboundAttachmentRefs,
   listResendAttachments,
+  MAX_INBOUND_ATTACHMENT_BYTES,
+  MAX_INBOUND_ATTACHMENTS,
+  publicAttachment,
 } from "../inbound-attachments.ts";
+import {
+  getEnv,
+  getRelayContext,
+  type OutboundEmailMessage,
+} from "../runtime.ts";
 
 // ── Resend inbound webhook types ──
 
@@ -245,13 +253,45 @@ export async function handleEmailVerification(
 
 // ── Single inbound webhook — routes by "to" address ──
 
+export interface CloudflareInboundAttachment {
+  filename: string;
+  mimeType: string;
+  bytes: Uint8Array;
+}
+
+export interface CloudflareInboundEmailPayload {
+  from: string;
+  to: string[];
+  subject: string;
+  text?: string;
+  html?: string;
+  headers?: ResendEmailHeader[] | Record<string, string>;
+  attachments?: CloudflareInboundAttachment[];
+}
+
+export async function handleCloudflareEmailInbound(
+  payload: CloudflareInboundEmailPayload,
+): Promise<{ ok: boolean; messageId?: string; reason?: string }> {
+  return processInboundEmail({
+    inbound: {
+      from: payload.from,
+      to: payload.to,
+      subject: payload.subject,
+      text: payload.text,
+      html: payload.html,
+      headers: payload.headers as ResendEmailHeader[] | undefined,
+    },
+    rawAttachments: payload.attachments,
+  });
+}
+
 export async function handleEmailInbound(
   req: Request,
 ): Promise<Response> {
   logger.info("email", "Incoming email inbound webhook");
 
   // Verify Resend/Svix webhook signature if signing secret is configured
-  const signingSecret = Deno.env.get("RESEND_WEBHOOK_SECRET");
+  const signingSecret = getEnv("RESEND_WEBHOOK_SECRET");
   const bodyText = await req.text();
 
   if (signingSecret) {
@@ -385,6 +425,19 @@ export async function handleEmailInbound(
     logger.info("email", "No email ID available, using webhook data only");
   }
 
+  const result = await processInboundEmail({ inbound, resendEmailId });
+  return jsonResponse(
+    result.messageId ? { ok: true, messageId: result.messageId } : { ok: true },
+  );
+}
+
+async function processInboundEmail(params: {
+  inbound: ResendInboundEmail;
+  resendEmailId?: string;
+  rawAttachments?: CloudflareInboundAttachment[];
+}): Promise<{ ok: boolean; messageId?: string; reason?: string }> {
+  const { inbound, resendEmailId, rawAttachments } = params;
+
   // Extract the "to" address(es)
   const toAddresses = Array.isArray(inbound.to) ? inbound.to : [inbound.to];
   logger.info("email", "Email received", {
@@ -398,6 +451,7 @@ export async function handleEmailInbound(
   let matchedAddress: string | null = null;
 
   for (const addr of toAddresses) {
+    if (!addr) continue;
     const normalized = extractEmail(addr).toLowerCase();
     channelId = await lookupChannelByAddress(normalized);
     if (channelId) {
@@ -409,6 +463,7 @@ export async function handleEmailInbound(
   // Fallback: if KV lookup failed, scan sessions for a channel with matching inboundAddress
   if (!channelId) {
     for (const addr of toAddresses) {
+      if (!addr) continue;
       const normalized = extractEmail(addr).toLowerCase();
       // Scan all sessions in KV for a channel with this inboundAddress
       if (isKvAvailable() && getKv()) {
@@ -421,7 +476,7 @@ export async function handleEmailInbound(
         }>({ prefix: ["sessions"] });
         for await (const entry of iter) {
           const session = entry.value;
-          if (!session.channels) continue;
+          if (!session?.channels) continue;
           const match = session.channels.find(
             (ch) =>
               ch.type === "email" &&
@@ -449,7 +504,7 @@ export async function handleEmailInbound(
     logger.warn("email", "No channel found for inbound address", {
       to: toAddresses,
     });
-    return jsonResponse({ ok: true }); // Acknowledge but don't process
+    return { ok: true, reason: "no_matching_channel" };
   }
 
   // Look up the channel
@@ -457,7 +512,7 @@ export async function handleEmailInbound(
   const session = await getSessionByChannelId(channelId);
   if (!session) {
     logger.error("email", "Channel owner session not found", { channelId });
-    return jsonResponse({ ok: true });
+    return { ok: true, reason: "session_not_found" };
   }
 
   const channel = session.channels.find((ch) => ch.id === channelId);
@@ -466,7 +521,7 @@ export async function handleEmailInbound(
       channelId,
       type: channel?.type,
     });
-    return jsonResponse({ ok: true });
+    return { ok: true, reason: "wrong_channel_type" };
   }
 
   // Reject unverified channels
@@ -474,7 +529,7 @@ export async function handleEmailInbound(
     logger.warn("email", "Rejecting email for unverified channel", {
       channelId,
     });
-    return jsonResponse({ ok: true });
+    return { ok: true, reason: "channel_unverified" };
   }
   logger.info("email", "Channel verified, checking sender", { channelId });
 
@@ -492,29 +547,18 @@ export async function handleEmailInbound(
         senderEmail,
         allowlist,
       });
-      return jsonResponse({ ok: true }); // Silently drop
+      return { ok: true, reason: "sender_not_allowed" };
     }
     logger.info("email", "Sender allowed", { senderEmail });
   } else {
     logger.info("email", "No allowlist configured, accepting all senders");
   }
 
-  // Extract bounded attachment descriptors. Provider ids stay in private,
-  // user/message-scoped refs; bytes and signed CDN URLs never enter KV.
-  const inboundAttachmentRefs: InboundAttachmentRef[] = resendEmailId
-    ? buildResendInboundAttachmentRefs(
-      await listResendAttachments(resendEmailId),
-      resendEmailId,
-      channelId,
-    )
-    : [];
-
   // Extract content
   const subject = inbound.subject || "(no subject)";
   const content = inbound.text || stripHtml(inbound.html || "") || subject;
 
   if (!content) {
-    // Fall back to subject line as content if body is empty
     if (subject && subject !== "(no subject)") {
       logger.info("email", "Using subject as content (body empty)", {
         channelId,
@@ -526,7 +570,7 @@ export async function handleEmailInbound(
         hasText: !!inbound.text,
         hasHtml: !!inbound.html,
       });
-      return jsonResponse({ ok: true });
+      return { ok: true, reason: "empty_email" };
     }
   }
   logger.info("email", "Content extracted", {
@@ -534,6 +578,51 @@ export async function handleEmailInbound(
     subject,
     contentLength: content.length,
   });
+
+  const messageId = crypto.randomUUID();
+
+  // Extract bounded attachment descriptors.
+  // - For Resend webhooks: keep private provider refs (never bytes in KV).
+  // - For Cloudflare Email Routing: store bounded bytes in R2 (if configured).
+  const inboundAttachmentRefs: InboundAttachmentRef[] = resendEmailId
+    ? buildResendInboundAttachmentRefs(
+      await listResendAttachments(resendEmailId),
+      resendEmailId,
+      channelId,
+    )
+    : [];
+
+  if (rawAttachments && rawAttachments.length > 0) {
+    const bucket = getRelayContext()?.env.CHAOS_ATTACHMENTS;
+    if (bucket) {
+      for (const rawAtt of rawAttachments) {
+        if (inboundAttachmentRefs.length >= MAX_INBOUND_ATTACHMENTS) break;
+        if (rawAtt.bytes.byteLength > MAX_INBOUND_ATTACHMENT_BYTES) continue;
+        const attachment = publicAttachment(
+          rawAtt.filename ||
+            `email-attachment-${inboundAttachmentRefs.length + 1}`,
+          rawAtt.mimeType,
+          rawAtt.bytes.byteLength,
+        );
+        const r2Key =
+          `attachments/${session.userId}/${messageId}/${attachment.id}`;
+        await bucket.put(r2Key, rawAtt.bytes, {
+          httpMetadata: { contentType: attachment.mimeType },
+          customMetadata: {
+            userId: session.userId,
+            messageId,
+            filename: attachment.filename,
+          },
+        });
+        inboundAttachmentRefs.push({
+          provider: "r2",
+          channelId,
+          r2Key,
+          attachment,
+        });
+      }
+    }
+  }
 
   // Extract email threading headers
   const emailMessageId = getHeader(inbound.headers, "Message-ID") ||
@@ -565,7 +654,7 @@ export async function handleEmailInbound(
   };
 
   const message: StoredMessage = {
-    id: crypto.randomUUID(),
+    id: messageId,
     userId: session.userId,
     channelType: "email",
     channelId,
@@ -600,103 +689,45 @@ export async function handleEmailInbound(
     isReply,
   });
 
-  return jsonResponse({ ok: true, messageId: message.id });
+  return { ok: true, messageId: message.id };
 }
 
-// ── Send verification email via Resend API ──
+// ── Send outbound email (Cloudflare Email Sending primary, Resend fallback) ──
 
-async function sendVerificationEmail(
-  toAddress: string,
-  inboundAddress: string,
-  verifyUrl: string,
+async function dispatchOutboundEmail(
+  msg: OutboundEmailMessage,
+  kind: "verification" | "reply",
 ): Promise<void> {
-  const apiKey = Deno.env.get("RESEND_API_KEY");
-  if (!apiKey) {
-    throw new Error("RESEND_API_KEY environment variable is not set");
+  const sendEmail = getRelayContext()?.sendEmail;
+  if (sendEmail) {
+    await sendEmail(msg);
+    logger.info("email", `Outbound ${kind} email sent via Cloudflare Email Sending`, {
+      from: msg.from,
+      to: msg.to,
+      subject: msg.subject,
+    });
+    return;
   }
 
-  const domain = inboundAddress.split("@")[1];
-  const fromAddress = `noreply@${domain}`;
-
-  const resp = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      from: fromAddress,
-      to: toAddress,
-      subject: "Verify your CHAOS email channel",
-      text:
-        `Click the link below to verify your email address for CHAOS.\n\nYour inbound address: ${inboundAddress}\n\n${verifyUrl}\n\nAfter verification, emails you send to ${inboundAddress} will be processed by your CHAOS agent.\n\nIf you did not request this, you can ignore this email.`,
-      html: `<p>Click the link below to verify your email address for CHAOS.</p>
-        <p>Your inbound address: <strong>${inboundAddress}</strong></p>
-        <p><a href="${verifyUrl}" style="display:inline-block;padding:10px 20px;background:#238636;color:white;text-decoration:none;border-radius:6px;">Verify Email</a></p>
-        <p>After verification, emails you send to <strong>${inboundAddress}</strong> will be processed by your CHAOS agent.</p>
-        <p style="color:#888;">If you did not request this, you can ignore this email.</p>`,
-    }),
-  });
-
-  if (!resp.ok) {
-    const body = await resp.text();
-    logger.error("email", "Resend verification email failed", {
-      toAddress,
-      status: resp.status,
-      body,
-    });
+  const apiKey = getEnv("RESEND_API_KEY");
+  if (!apiKey) {
     throw new Error(
-      `Failed to send verification email: ${resp.status} ${body}`,
+      "Email sending is not configured (bind Cloudflare EMAIL or set RESEND_API_KEY)",
     );
   }
 
-  logger.info("email", "Verification email sent", {
-    toAddress,
-    inboundAddress,
-  });
-}
-
-// ── Send reply via Resend API ──
-
-export async function sendEmailReply(
-  fromAddress: string,
-  toAddress: string,
-  subject: string,
-  content: string,
-  threadingHeaders?: {
-    inReplyTo?: string;
-    references?: string;
-  },
-  attachments?: ReplyAttachment[],
-): Promise<void> {
-  const apiKey = Deno.env.get("RESEND_API_KEY");
-  if (!apiKey) {
-    throw new Error("RESEND_API_KEY environment variable is not set");
-  }
-
-  // Build custom headers for email threading
-  const customHeaders: Record<string, string> = {};
-  if (threadingHeaders?.inReplyTo) {
-    customHeaders["In-Reply-To"] = threadingHeaders.inReplyTo;
-  }
-  if (threadingHeaders?.references) {
-    customHeaders["References"] = threadingHeaders.references;
-  }
-
   const body: Record<string, unknown> = {
-    from: fromAddress,
-    to: toAddress,
-    subject,
-    text: content,
+    from: msg.from,
+    to: msg.to,
+    subject: msg.subject,
+    text: msg.text,
   };
-
-  if (Object.keys(customHeaders).length > 0) {
-    body.headers = customHeaders;
+  if (msg.html) body.html = msg.html;
+  if (msg.headers && Object.keys(msg.headers).length > 0) {
+    body.headers = msg.headers;
   }
-
-  // Resend accepts base64 attachment content directly; pass-through, never stored.
-  if (attachments && attachments.length > 0) {
-    body.attachments = attachments.map((a) => ({
+  if (msg.attachments && msg.attachments.length > 0) {
+    body.attachments = msg.attachments.map((a) => ({
       filename: a.filename,
       content: a.dataBase64,
       content_type: a.mimeType,
@@ -714,16 +745,77 @@ export async function sendEmailReply(
 
   if (!resp.ok) {
     const respBody = await resp.text();
-    logger.error("email", "Resend send failed", {
-      fromAddress,
-      toAddress,
+    logger.error("email", `Resend ${kind} send failed`, {
+      from: msg.from,
+      to: msg.to,
       status: resp.status,
       body: respBody,
     });
-    throw new Error(`Resend send failed: ${resp.status} ${respBody}`);
+    throw new Error(`Resend ${kind} send failed: ${resp.status} ${respBody}`);
   }
 
-  logger.info("email", "Email reply sent", { fromAddress, toAddress, subject });
+  logger.info("email", `Outbound ${kind} email sent via Resend`, {
+    from: msg.from,
+    to: msg.to,
+    subject: msg.subject,
+  });
+}
+
+async function sendVerificationEmail(
+  toAddress: string,
+  inboundAddress: string,
+  verifyUrl: string,
+): Promise<void> {
+  const domain = inboundAddress.split("@")[1];
+  const fromAddress = `noreply@${domain}`;
+  const subject = "Verify your CHAOS email channel";
+  const text =
+    `Click the link below to verify your email address for CHAOS.\n\nYour inbound address: ${inboundAddress}\n\n${verifyUrl}\n\nAfter verification, emails you send to ${inboundAddress} will be processed by your CHAOS agent.\n\nIf you did not request this, you can ignore this email.`;
+  const html =
+    `<p>Click the link below to verify your email address for CHAOS.</p>
+        <p>Your inbound address: <strong>${inboundAddress}</strong></p>
+        <p><a href="${verifyUrl}" style="display:inline-block;padding:10px 20px;background:#238636;color:white;text-decoration:none;border-radius:6px;">Verify Email</a></p>
+        <p>After verification, emails you send to <strong>${inboundAddress}</strong> will be processed by your CHAOS agent.</p>
+        <p style="color:#888;">If you did not request this, you can ignore this email.</p>`;
+
+  await dispatchOutboundEmail(
+    { from: fromAddress, to: toAddress, subject, text, html },
+    "verification",
+  );
+}
+
+// ── Send reply ──
+
+export async function sendEmailReply(
+  fromAddress: string,
+  toAddress: string,
+  subject: string,
+  content: string,
+  threadingHeaders?: {
+    inReplyTo?: string;
+    references?: string;
+  },
+  attachments?: ReplyAttachment[],
+): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (threadingHeaders?.inReplyTo) {
+    headers["In-Reply-To"] = threadingHeaders.inReplyTo;
+  }
+  if (threadingHeaders?.references) {
+    headers["References"] = threadingHeaders.references;
+  }
+
+  await dispatchOutboundEmail(
+    {
+      from: fromAddress,
+      to: toAddress,
+      subject,
+      text: content,
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+    },
+    "reply",
+  );
 }
 
 // ── Resend API helpers ──
@@ -734,7 +826,7 @@ export async function sendEmailReply(
 async function fetchEmailFromResend(
   emailId: string,
 ): Promise<ResendFetchedEmail | null> {
-  const apiKey = Deno.env.get("RESEND_API_KEY");
+  const apiKey = getEnv("RESEND_API_KEY");
   if (!apiKey) {
     logger.warn("email", "Cannot fetch email: RESEND_API_KEY not set");
     return null;

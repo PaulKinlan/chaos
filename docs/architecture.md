@@ -8,7 +8,7 @@
 chaos/
   packages/
     extension/       Chrome extension (Manifest V3, Vite build)
-    server/          Relay server (Deno + Deno KV, deployed to Deno Deploy)
+    server/          Relay server (Cloudflare Workers + Durable Object SQLite + R2)
     shared/          Shared types (ChannelMessage, ChannelConfig, SkillManifest)
     web/             Web frontend (not yet active)
   docs/              Documentation
@@ -48,12 +48,12 @@ chaos/
             |  WebSocket + HTTP polling
             v
 +------------------------------------------------------------------+
-|  Relay Server (Deno Deploy)                                      |
+|  Relay Server (Cloudflare Workers + ChaosRelayDO)                |
 |                                                                  |
 |  +-------------------+    +-------------------+                  |
-|  | Deno.serve()      |    | Deno KV           |                  |
+|  | Worker + DO       |    | DO SQLite + R2    |                  |
 |  | - REST API        |<-->| - Sessions        |                  |
-|  | - WebSocket       |    | - Messages        |                  |
+|  | - WS Hibernation  |    | - Messages/Attach |                  |
 |  | - Webhook ingest  |    | - Channels        |                  |
 |  | - Telegram bridge |    | - Admin sessions  |                  |
 |  +-------------------+    +-------------------+                  |
@@ -313,7 +313,7 @@ Agent B can now:
 
 ### Architecture
 
-The relay server bridges external channels (webhooks, Telegram, Discord, and email) to relay clients. It runs on Deno Deploy with Deno KV for persistence.
+The relay server bridges external channels (webhooks, Telegram, Discord, and email) to relay clients. It runs on Cloudflare Workers backed by `ChaosRelayDO` (Durable Object SQLite + WebSocket Hibernation), Cloudflare R2 for inbound email attachments, and Cloudflare Email Routing / Email Sending.
 
 ```
 External Source           Relay Server              Extension

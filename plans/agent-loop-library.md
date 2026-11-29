@@ -52,13 +52,13 @@ CHAOS has two agent loops (`loop.ts` and `agentic-loop.ts`) tightly coupled to t
 
 The Anthropic Agent SDK provides a similar capability (autonomous tool-calling loop) but is Anthropic-only. CHAOS's loops are provider-agnostic (via Vercel AI SDK) and have unique features (dynamic skills, spending limits, browser tools, persistent multi-agent) that the Agent SDK doesn't have.
 
-Extracting the loop into a standalone library would let anyone build an autonomous agent in any JavaScript runtime — browser, Node.js, Deno, Bun, Cloudflare Workers — with any LLM provider.
+Extracting the loop into a standalone library would let anyone build an autonomous agent in any JavaScript runtime — browser, Node.js, Bun, Cloudflare Workers — with any LLM provider.
 
 ## Goals
 
 1. Standalone `@chaos/agent-loop` package built on Vercel AI SDK
 2. Provider-agnostic — works with any provider Vercel AI SDK supports
-3. Runtime-agnostic — browser, Node.js, Deno, edge
+3. Runtime-agnostic — browser, Node.js, Cloudflare Workers, edge
 4. Supports: skills, CLAUDE.md/AGENTS.md, tool calling, usage tracking, lifecycle hooks, permissions, multi-step autonomous execution
 5. Pluggable storage for agent memory (uses `@chaos/sdk` store interfaces)
 6. The CHAOS extension becomes a consumer of this library

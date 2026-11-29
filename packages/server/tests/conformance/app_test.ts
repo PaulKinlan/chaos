@@ -1,11 +1,11 @@
 // End-to-end: the per-user admin app flow — mint a device link (signed), redeem
 // it for a browser session, add a channel, see it listed with secrets masked,
 // and confirm the link is single-use. Run against a live server:
-//   RELAY_URL=http://localhost:8787 deno test --allow-all tests/conformance/app_test.ts
-import { assert, assertEquals } from "jsr:@std/assert";
+//   RELAY_URL=https://chaos-relay.com npm run test:conformance
+import { expect, test } from "vitest";
 import { authedFetch, getBaseUrl, register } from "./helpers.ts";
 
-Deno.test("admin app: device-link -> session -> add webhook -> list", async () => {
+test("admin app: device-link -> session -> add webhook -> list", async () => {
   const base = getBaseUrl();
   const creds = await register();
 
@@ -15,10 +15,10 @@ Deno.test("admin app: device-link -> session -> add webhook -> list", async () =
     { method: "POST", body: "{}" },
     creds,
   );
-  assertEquals(mint.status, 200);
-  const link = await mint.json();
-  assert(typeof link.token === "string" && link.token.length > 0);
-  assert(String(link.url).includes("/app?token="));
+  expect(mint.status).toBe(200);
+  const link = (await mint.json()) as { token: string; url: string };
+  expect(typeof link.token === "string" && link.token.length > 0).toBe(true);
+  expect(String(link.url)).toContain("/app?token=");
 
   // 2. Redeem it (no signing — just the one-time token) for an app session.
   const redeem = await fetch(`${base}/app/api/session`, {
@@ -26,14 +26,14 @@ Deno.test("admin app: device-link -> session -> add webhook -> list", async () =
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: link.token }),
   });
-  assertEquals(redeem.status, 200);
-  const { sessionToken } = await redeem.json();
+  expect(redeem.status).toBe(200);
+  const { sessionToken } = (await redeem.json()) as { sessionToken: string };
 
   const app = (path: string, opts: RequestInit = {}) =>
     fetch(`${base}/app/api${path}`, {
       ...opts,
       headers: {
-        "Authorization": `Bearer ${sessionToken}`,
+        Authorization: `Bearer ${sessionToken}`,
         "Content-Type": "application/json",
         ...(opts.headers || {}),
       },
@@ -44,18 +44,26 @@ Deno.test("admin app: device-link -> session -> add webhook -> list", async () =
     method: "POST",
     body: JSON.stringify({ type: "webhook", name: "test hook" }),
   });
-  assertEquals(add.status, 201);
-  const added = await add.json();
-  assertEquals(added.channel.type, "webhook");
-  assert(String(added.webhookUrl).includes("/webhook/"));
+  expect(add.status).toBe(201);
+  const added = (await add.json()) as {
+    channel: { type: string };
+    webhookUrl: string;
+  };
+  expect(added.channel.type).toBe("webhook");
+  expect(String(added.webhookUrl)).toContain("/webhook/");
 
   // 4. It lists, with the secret masked.
-  const list = await (await app("/channels")).json();
-  const hook = list.find((c: { type: string; name: string }) =>
-    c.type === "webhook" && c.name === "test hook"
+  const list = (await (await app("/channels")).json()) as Array<{
+    id: string;
+    type: string;
+    name: string;
+    metadata: { webhookSecret: string };
+  }>;
+  const hook = list.find(
+    (c) => c.type === "webhook" && c.name === "test hook",
   );
-  assert(hook, "added webhook should appear in the list");
-  assertEquals(hook.metadata.webhookSecret, "••••••••");
+  expect(hook).toBeDefined();
+  expect(hook!.metadata.webhookSecret).toBe("••••••••");
 
   // 5. The device link is single-use: a second redeem fails.
   const reuse = await fetch(`${base}/app/api/session`, {
@@ -63,11 +71,9 @@ Deno.test("admin app: device-link -> session -> add webhook -> list", async () =
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: link.token }),
   });
-  assertEquals(reuse.status, 401);
+  expect(reuse.status).toBe(401);
 
   // 6. Delete it to leave state clean.
-  assertEquals(
-    (await app(`/channels/${hook.id}`, { method: "DELETE" })).status,
-    200,
-  );
+  expect((await app(`/channels/${hook!.id}`, { method: "DELETE" })).status)
+    .toBe(200);
 });

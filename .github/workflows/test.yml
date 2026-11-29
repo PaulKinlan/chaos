@@ -15,7 +15,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - run: npm ci
@@ -38,7 +38,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - run: npm ci
@@ -52,35 +52,48 @@ jobs:
         working-directory: packages/demo-cli
 
   server-tests:
-    name: Relay Server Tests
+    name: Relay Server Tests (Cloudflare Workers)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: denoland/setup-deno@v2
+      - uses: actions/setup-node@v4
         with:
-          deno-version: v2.x
+          node-version: 22
+          cache: npm
 
-      - name: Format check
-        run: deno fmt --check packages/server/src/
+      - run: npm ci
 
       - name: Type check
-        run: deno check packages/server/src/main.ts
-
-      - name: Unit tests
-        run: deno task test
+        run: npm run typecheck
         working-directory: packages/server
 
-      - name: Start server for conformance tests
-        run: CHAOS_ADMIN_KEY=test deno run --allow-net --allow-env --unstable-kv packages/server/src/main.ts &
-        env:
-          PORT: 8787
+      - name: Unit tests
+        run: npm run test:unit
+        working-directory: packages/server
 
-      - name: Wait for server
-        run: sleep 3
+      - name: Cloudflare Workers (workerd) tests
+        run: npm run test:workers
+        working-directory: packages/server
 
-      - name: Conformance tests
-        run: deno task test:conformance
+      - name: Start local Cloudflare Workers relay for conformance tests
+        working-directory: packages/server
+        run: |
+          npx wrangler dev --port 8787 \
+            --var CHAOS_ADMIN_KEY:test \
+            --var CHAOS_ENCRYPTION_KEY:ci-test-encryption-key \
+            > /tmp/wrangler-dev.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8787/health >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/wrangler-dev.log
+          exit 1
+
+      - name: Live conformance tests
+        run: npm run test:conformance
         working-directory: packages/server
         env:
           RELAY_URL: http://localhost:8787

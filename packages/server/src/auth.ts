@@ -1,6 +1,6 @@
 // Authentication and request signature verification
-// Phase 2: API key auth + ECDSA P-256 request signing
-// Phase 3: Deno KV persistence with in-memory cache
+// API key auth + ECDSA P-256 request signing
+// Durable Object SQLite KV persistence with in-memory cache
 
 import type { ChannelConfig } from "@chaos/shared";
 import {
@@ -21,6 +21,7 @@ import {
   kvSetSession,
   kvSetUserIndex,
 } from "./kv.ts";
+import { getRelayContext } from "./runtime.ts";
 
 export interface UserSession {
   userId: string;
@@ -35,26 +36,41 @@ export interface AuthResult {
   verified: boolean; // true if signature was valid
 }
 
-// In-memory caches — act as primary store when KV is unavailable,
-// and as a hot cache when KV is available
-// apiKey -> session
-const sessionCache: Map<string, UserSession> = new Map();
+// Fallback caches for standalone tests without RelayContext
+const fallbackSessionCache: Map<string, UserSession> = new Map();
+const fallbackUserIndexCache: Map<string, string> = new Map();
+const fallbackChannelIndexCache: Map<string, string> = new Map();
+const fallbackNonceTracker = new NonceTracker();
 
-// userId -> apiKey (reverse lookup)
-const userIndexCache: Map<string, string> = new Map();
+function getSessionCache(): Map<string, UserSession> {
+  return (getRelayContext()?.sessionCache as Map<string, UserSession>) ??
+    fallbackSessionCache;
+}
 
-// channelId -> userId (channel owner lookup)
-const channelIndexCache: Map<string, string> = new Map();
+function getUserIndexCache(): Map<string, string> {
+  return getRelayContext()?.userIndexCache ?? fallbackUserIndexCache;
+}
 
-// Nonce tracker for replay protection
-const nonceTracker = new NonceTracker();
+function getChannelIndexCache(): Map<string, string> {
+  return getRelayContext()?.channelIndexCache ?? fallbackChannelIndexCache;
+}
+
+function checkNonce(nonce: string): boolean {
+  const ctx = getRelayContext();
+  if (!ctx) return fallbackNonceTracker.check(nonce);
+  const tracker = new NonceTracker(5 * 60 * 1000, {
+    seen: ctx.nonceSeen,
+    autoCleanup: false,
+  });
+  return tracker.check(nonce);
+}
 
 /**
  * Invalidate the in-memory cache for a session and persist to KV.
  */
 async function persistSession(session: UserSession): Promise<void> {
-  sessionCache.set(session.apiKey, session);
-  userIndexCache.set(session.userId, session.apiKey);
+  getSessionCache().set(session.apiKey, session);
+  getUserIndexCache().set(session.userId, session.apiKey);
   // KV functions open lazily — no need to check isKvAvailable()
   await kvSetSession(session.apiKey, session);
   await kvSetUserIndex(session.userId, session.apiKey);
@@ -74,6 +90,10 @@ export async function validateAuth(req: Request): Promise<AuthResult | null> {
   if (!match) return null;
 
   const apiKey = match[1];
+
+  const sessionCache = getSessionCache();
+  const userIndexCache = getUserIndexCache();
+  const channelIndexCache = getChannelIndexCache();
 
   // Try in-memory cache first, then KV (KV opens lazily on first use)
   let session = sessionCache.get(apiKey) ?? null;
@@ -127,7 +147,7 @@ export async function validateAuth(req: Request): Promise<AuthResult | null> {
   }
 
   // Check nonce hasn't been used
-  if (!nonceTracker.check(nonce)) {
+  if (!checkNonce(nonce)) {
     logger.warn("auth", "Replay detected", { userId: session.userId, nonce });
     return null; // reject replayed requests
   }
@@ -192,6 +212,10 @@ function pubKeyFingerprint(publicKey: JsonWebKey): string {
 export async function createSession(
   publicKey?: JsonWebKey,
 ): Promise<{ userId: string; apiKey: string }> {
+  const sessionCache = getSessionCache();
+  const userIndexCache = getUserIndexCache();
+  const channelIndexCache = getChannelIndexCache();
+
   // Check if this public key already has a session (reclaim after server restart)
   if (publicKey) { // KV opens lazily
     const fingerprint = pubKeyFingerprint(publicKey);
@@ -243,6 +267,9 @@ export async function createSession(
 export async function getSessionByApiKey(
   apiKey: string,
 ): Promise<UserSession | null> {
+  const sessionCache = getSessionCache();
+  const userIndexCache = getUserIndexCache();
+  const channelIndexCache = getChannelIndexCache();
   let session = sessionCache.get(apiKey) ?? null;
   if (!session) { // KV opens lazily
     session = await kvGetSession(apiKey);
@@ -260,6 +287,9 @@ export async function getSessionByApiKey(
 export async function getSessionByUserId(
   userId: string,
 ): Promise<UserSession | null> {
+  const sessionCache = getSessionCache();
+  const userIndexCache = getUserIndexCache();
+  const channelIndexCache = getChannelIndexCache();
   // Try cache first
   let apiKey = userIndexCache.get(userId) ?? null;
   if (!apiKey) { // KV opens lazily
@@ -286,6 +316,7 @@ export async function getSessionByUserId(
 export async function getSessionByChannelId(
   channelId: string,
 ): Promise<UserSession | null> {
+  const channelIndexCache = getChannelIndexCache();
   // Try channel index cache first
   let userId = channelIndexCache.get(channelId) ?? null;
   if (!userId) { // KV opens lazily
@@ -308,7 +339,7 @@ export async function addChannel(
   session.channels.push(channel);
 
   // Update channel index
-  channelIndexCache.set(channel.id, userId);
+  getChannelIndexCache().set(channel.id, userId);
   await kvSetChannelIndex(channel.id, userId);
 
   // Persist updated session
@@ -326,7 +357,7 @@ export async function removeChannel(
   session.channels.splice(idx, 1);
 
   // Remove channel index
-  channelIndexCache.delete(channelId);
+  getChannelIndexCache().delete(channelId);
   await kvDeleteChannelIndex(channelId);
 
   // Persist updated session
@@ -390,7 +421,7 @@ export async function updateChannelFields(
  * Fast path for admin dashboard — returns what's in memory.
  */
 export function getCachedSessions(): UserSession[] {
-  return Array.from(sessionCache.values());
+  return Array.from(getSessionCache().values());
 }
 
 /**
@@ -400,6 +431,9 @@ export function getCachedSessions(): UserSession[] {
  * also evict here. Returns true if a session was found and evicted.
  */
 export function evictSessionFromCache(userId: string): boolean {
+  const sessionCache = getSessionCache();
+  const userIndexCache = getUserIndexCache();
+  const channelIndexCache = getChannelIndexCache();
   const apiKey = userIndexCache.get(userId);
   const session = apiKey ? sessionCache.get(apiKey) : undefined;
   if (apiKey) sessionCache.delete(apiKey);
@@ -427,11 +461,15 @@ export async function warmSessionCache(): Promise<void> {
   const { getKvAsync } = await import("./kv.ts");
   const kv = await getKvAsync();
   if (!kv) return;
+  const sessionCache = getSessionCache();
+  const userIndexCache = getUserIndexCache();
+  const channelIndexCache = getChannelIndexCache();
   const t = performance.now();
   let count = 0;
   const iter = kv.list<UserSession>({ prefix: ["sessions"] }, { limit: 200 });
   for await (const entry of iter) {
     const session = entry.value;
+    if (!session) continue;
     sessionCache.set(session.apiKey, session);
     userIndexCache.set(session.userId, session.apiKey);
     for (const ch of session.channels) {

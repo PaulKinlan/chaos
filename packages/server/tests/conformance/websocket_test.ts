@@ -1,10 +1,7 @@
 // Conformance tests: WebSocket connections
 // Verifies WebSocket auth, message delivery, and rejection of invalid tokens.
 
-import {
-  assertEquals,
-  assertExists,
-} from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { expect, test } from "vitest";
 import { authedFetch, getBaseUrl, register } from "./helpers.ts";
 
 const base = getBaseUrl();
@@ -17,21 +14,36 @@ function wsUrl(path: string): string {
 /** Open a WebSocket and wait for it to connect. Returns the socket. */
 function connectWs(url: string): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
+    let settled = false;
     const ws = new WebSocket(url);
     const timeout = setTimeout(() => {
-      ws.close();
+      if (settled) return;
+      settled = true;
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
       reject(new Error("WebSocket connection timed out"));
-    }, 5000);
-    ws.onopen = () => {
+    }, 10_000);
+    ws.addEventListener("open", () => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timeout);
       resolve(ws);
-    };
-    ws.onerror = (e) => {
+    });
+    ws.addEventListener("error", () => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timeout);
-      reject(
-        new Error(`WebSocket error: ${(e as ErrorEvent).message || "unknown"}`),
-      );
-    };
+      reject(new Error("WebSocket connection error"));
+    });
+    ws.addEventListener("close", (ev) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      reject(new Error(`WebSocket closed before open (${ev.code})`));
+    });
   });
 }
 
@@ -39,16 +51,17 @@ function connectWs(url: string): Promise<WebSocket> {
 function waitForMessage(
   ws: WebSocket,
   predicate: (data: Record<string, unknown>) => boolean,
-  timeoutMs = 10000,
+  timeoutMs = 10_000,
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
+      ws.removeEventListener("message", handler);
       reject(new Error("Timed out waiting for WebSocket message"));
     }, timeoutMs);
 
     const handler = (event: MessageEvent) => {
       try {
-        const data = JSON.parse(event.data);
+        const data = JSON.parse(String(event.data)) as Record<string, unknown>;
         if (predicate(data)) {
           clearTimeout(timeout);
           ws.removeEventListener("message", handler);
@@ -62,52 +75,43 @@ function waitForMessage(
   });
 }
 
-Deno.test("WebSocket connects with valid token", async () => {
-  const creds = await register();
-  const ws = await connectWs(
-    wsUrl(`/ws?token=${creds.apiKey}`),
-  );
-  assertEquals(ws.readyState, WebSocket.OPEN);
-  ws.close();
-  // Wait for close to complete
-  await new Promise<void>((resolve) => {
-    ws.onclose = () => resolve();
-    // If already closed, resolve immediately
-    if (ws.readyState === WebSocket.CLOSED) resolve();
+function closeWs(ws: WebSocket): Promise<void> {
+  if (ws.readyState === WebSocket.CLOSED) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 1000);
+    ws.addEventListener("close", () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+    try {
+      ws.close();
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
   });
+}
+
+test("WebSocket connects with valid token", async () => {
+  const creds = await register();
+  const ws = await connectWs(wsUrl(`/ws?token=${creds.apiKey}`));
+  expect(ws.readyState).toBe(WebSocket.OPEN);
+  await closeWs(ws);
 });
 
-Deno.test("WebSocket rejects invalid token", async () => {
-  // Attempting to connect with an invalid token should fail.
-  // The server returns an HTTP 401 before upgrading, which causes
-  // the WebSocket handshake to fail.
-  try {
-    const ws = await connectWs(
-      wsUrl("/ws?token=invalid-token-that-does-not-exist"),
-    );
-    // If we somehow connected, that's a failure
-    ws.close();
-    throw new Error("Should not have connected with invalid token");
-  } catch (e) {
-    // Expected — connection should fail
-    assertExists(e);
-  }
+test("WebSocket rejects invalid token", async () => {
+  await expect(
+    connectWs(wsUrl("/ws?token=invalid-token-that-does-not-exist")),
+  ).rejects.toThrow();
 });
 
-Deno.test("WebSocket rejects missing token", async () => {
-  try {
-    const ws = await connectWs(wsUrl("/ws"));
-    ws.close();
-    throw new Error("Should not have connected without token");
-  } catch (e) {
-    assertExists(e);
-  }
+test("WebSocket rejects missing token", async () => {
+  await expect(connectWs(wsUrl("/ws"))).rejects.toThrow();
 });
 
-Deno.test("WebSocket receives messages after webhook", async () => {
+test("WebSocket receives messages after webhook", async () => {
   const creds = await register();
 
-  // Create a webhook channel
   const createResp = await authedFetch(
     `${base}/channels`,
     {
@@ -117,23 +121,19 @@ Deno.test("WebSocket receives messages after webhook", async () => {
     },
     creds,
   );
-  const { webhookUrl } = await createResp.json();
+  const { webhookUrl } = (await createResp.json()) as { webhookUrl: string };
 
-  // Connect WebSocket
   const ws = await connectWs(wsUrl(`/ws?token=${creds.apiKey}`));
 
   try {
-    // Give the server a moment to set up the KV watch
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 250));
 
-    // Set up listener BEFORE sending webhook to avoid race condition
     const msgPromise = waitForMessage(
       ws,
       (data) => data.type === "message",
-      10000,
+      10_000,
     );
 
-    // Send a webhook message
     const webhookResp = await fetch(webhookUrl, {
       method: "POST",
       headers: {
@@ -142,58 +142,43 @@ Deno.test("WebSocket receives messages after webhook", async () => {
       },
       body: JSON.stringify({ text: "hello via websocket" }),
     });
-    assertEquals(webhookResp.status, 200);
+    expect(webhookResp.status).toBe(200);
     await webhookResp.body?.cancel();
 
-    // Wait for the message to arrive via WebSocket
     const msg = await msgPromise;
 
-    assertEquals(msg.type, "message");
-    assertExists(msg.message);
+    expect(msg.type).toBe("message");
+    expect(msg.message).toBeDefined();
     const message = msg.message as Record<string, unknown>;
-    assertEquals(message.channelType, "webhook");
-    assertEquals(message.from, "ws-test");
-    assertEquals(
-      (message.content as string).includes("hello via websocket"),
-      true,
-    );
+    expect(message.channelType).toBe("webhook");
+    expect(message.from).toBe("ws-test");
+    expect(String(message.content)).toContain("hello via websocket");
   } finally {
-    ws.close();
-    await new Promise<void>((resolve) => {
-      ws.onclose = () => resolve();
-      if (ws.readyState === WebSocket.CLOSED) resolve();
-    });
+    await closeWs(ws);
   }
 });
 
-Deno.test("WebSocket ping-pong", async () => {
+test("WebSocket ping-pong", async () => {
   const creds = await register();
   const ws = await connectWs(wsUrl(`/ws?token=${creds.apiKey}`));
 
   try {
-    // Send a ping
     ws.send(JSON.stringify({ type: "ping" }));
 
-    // Wait for pong
     const pong = await waitForMessage(
       ws,
       (data) => data.type === "pong",
       5000,
     );
-    assertEquals(pong.type, "pong");
+    expect(pong.type).toBe("pong");
   } finally {
-    ws.close();
-    await new Promise<void>((resolve) => {
-      ws.onclose = () => resolve();
-      if (ws.readyState === WebSocket.CLOSED) resolve();
-    });
+    await closeWs(ws);
   }
 });
 
-Deno.test("WebSocket reply via message gets ack", async () => {
+test("WebSocket reply via message gets ack", async () => {
   const creds = await register();
 
-  // Create a channel first
   const createResp = await authedFetch(
     `${base}/channels`,
     {
@@ -203,12 +188,11 @@ Deno.test("WebSocket reply via message gets ack", async () => {
     },
     creds,
   );
-  const { channel } = await createResp.json();
+  const { channel } = (await createResp.json()) as { channel: { id: string } };
 
   const ws = await connectWs(wsUrl(`/ws?token=${creds.apiKey}`));
 
   try {
-    // Send a reply via WebSocket
     ws.send(
       JSON.stringify({
         type: "reply",
@@ -218,35 +202,28 @@ Deno.test("WebSocket reply via message gets ack", async () => {
       }),
     );
 
-    // Wait for ack
     const ack = await waitForMessage(
       ws,
       (data) => data.type === "reply_ack",
       5000,
     );
-    assertEquals(ack.type, "reply_ack");
-    assertEquals(ack.ok, true);
-    assertExists(ack.responseId);
+    expect(ack.type).toBe("reply_ack");
+    expect(ack.ok).toBe(true);
+    expect(ack.responseId).toBeDefined();
   } finally {
-    ws.close();
-    await new Promise<void>((resolve) => {
-      ws.onclose = () => resolve();
-      if (ws.readyState === WebSocket.CLOSED) resolve();
-    });
+    await closeWs(ws);
   }
 });
 
-Deno.test("WebSocket reply with missing fields returns error", async () => {
+test("WebSocket reply with missing fields returns error", async () => {
   const creds = await register();
   const ws = await connectWs(wsUrl(`/ws?token=${creds.apiKey}`));
 
   try {
-    // Send a reply missing required fields
     ws.send(
       JSON.stringify({
         type: "reply",
         channelType: "webhook",
-        // missing channelId and content
       }),
     );
 
@@ -255,55 +232,49 @@ Deno.test("WebSocket reply with missing fields returns error", async () => {
       (data) => data.type === "error",
       5000,
     );
-    assertEquals(errMsg.type, "error");
-    assertExists(errMsg.error);
+    expect(errMsg.type).toBe("error");
+    expect(errMsg.error).toBeDefined();
   } finally {
-    ws.close();
-    await new Promise<void>((resolve) => {
-      ws.onclose = () => resolve();
-      if (ws.readyState === WebSocket.CLOSED) resolve();
-    });
+    await closeWs(ws);
   }
 });
 
-Deno.test("WebSocket enforces a per-user connection cap (closes oldest)", async () => {
-  // Each WS holds a kv.watch; a client must not be able to accumulate
-  // unbounded connections. The relay caps per user (default 5) and closes the
-  // OLDEST when exceeded. Open cap+1 and verify the first one gets closed.
-  const cap = Number(Deno.env.get("WS_MAX_CONN_PER_USER") || "5");
+test("WebSocket enforces a per-user connection cap (closes oldest)", async () => {
+  const cap = Number(process.env.WS_MAX_CONN_PER_USER || "5");
   const creds = await register();
   const url = wsUrl(`/ws?token=${creds.apiKey}`);
 
-  const closeAndWait = (s: WebSocket) =>
-    new Promise<void>((resolve) => {
-      if (s.readyState === WebSocket.CLOSED) return resolve();
-      s.onclose = () => resolve();
-      try {
-        s.close();
-      } catch {
-        resolve();
-      }
-    });
-
   const first = await connectWs(url);
-  let capTimer: ReturnType<typeof setTimeout> | undefined;
-  const firstClosed = new Promise<boolean>((resolve) => {
-    first.onclose = () => {
-      clearTimeout(capTimer);
-      resolve(true);
-    };
-    capTimer = setTimeout(() => resolve(false), 3000);
-  });
-
-  const rest: WebSocket[] = [];
-  for (let i = 0; i < cap; i++) rest.push(await connectWs(url)); // total = cap + 1
-
-  assertEquals(
-    await firstClosed,
-    true,
-    "the oldest connection should be closed once the per-user cap is exceeded",
+  let closeEventFired = false;
+  first.addEventListener(
+    "close",
+    () => {
+      closeEventFired = true;
+    },
+    { once: true },
   );
 
-  // Clean up remaining sockets and wait for closure (satisfies leak detection).
-  await Promise.all(rest.map(closeAndWait));
+  const rest: WebSocket[] = [];
+  for (let i = 0; i < cap; i++) {
+    rest.push(await connectWs(url)); // total = cap + 1
+  }
+
+  // Wait up to 5s for the server's Close frame (code 4001) on `first`.
+  // Note: Node's built-in Undici WebSocket transitions readyState to CLOSING (2)
+  // immediately upon receiving the server's Close frame and may wait for the
+  // remote TCP FIN before emitting "close"; checking either the close event or
+  // readyState !== OPEN verifies eviction promptly without false timeouts.
+  const deadline = Date.now() + 5000;
+  while (
+    !closeEventFired &&
+    first.readyState === WebSocket.OPEN &&
+    Date.now() < deadline
+  ) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+
+  expect(closeEventFired || first.readyState !== WebSocket.OPEN).toBe(true);
+  expect(rest.every((s) => s.readyState === WebSocket.OPEN)).toBe(true);
+
+  await Promise.all(rest.map(closeWs));
 });

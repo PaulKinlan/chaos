@@ -8,6 +8,7 @@ import { sendTelegramReply } from "./telegram.ts";
 import { sendDiscordReply } from "./discord.ts";
 import { sendEmailReply } from "./email.ts";
 import { logger } from "../logger.ts";
+import { getRelayContext } from "../runtime.ts";
 
 /**
  * An outbound attachment (image or file) riding on a reply. PASS-THROUGH ONLY:
@@ -214,19 +215,28 @@ export async function handleReply(
     responseId: response.id,
   });
 
+  const scheduleBg = (p: Promise<unknown>) => {
+    const ctx = getRelayContext();
+    if (ctx) {
+      ctx.waitUntil(p);
+    } else {
+      p.catch(() => {});
+    }
+  };
+
   // For Telegram channels, also send the reply immediately via Telegram API
   if (payload.channelType === "telegram") {
-    sendTelegramReplyAsync(userId, payload);
+    scheduleBg(sendTelegramReplyAsync(userId, payload));
   }
 
   // For Discord channels, also send the reply immediately via Discord API
   if (payload.channelType === "discord") {
-    sendDiscordReplyAsync(userId, payload);
+    scheduleBg(sendDiscordReplyAsync(userId, payload));
   }
 
-  // For Email channels, send the reply immediately via Resend API
+  // For Email channels, send the reply immediately via Resend / Email binding
   if (payload.channelType === "email") {
-    sendEmailReplyAsync(userId, payload);
+    scheduleBg(sendEmailReplyAsync(userId, payload));
   }
 
   return { ok: true, responseId: response.id, channel: check.channel };

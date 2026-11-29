@@ -1,10 +1,12 @@
 // Message store for the relay server
-// Primary storage: Deno KV (survives isolate restarts)
+// Primary storage: KvAdapter (Durable Object SQLite on Cloudflare Workers)
 // In-memory Maps kept as a fast cache only
 
 import { logger } from "./logger.ts";
 import { getConnectionCount, pushToUser } from "./ws.ts";
 import { getKv, instrumentKv, isKvAvailable } from "./kv.ts";
+import type { KvAdapter, KvKey } from "./kv-adapter.ts";
+import { getRelayContext } from "./runtime.ts";
 
 export interface InboundAttachment {
   id: string;
@@ -27,6 +29,12 @@ export type InboundAttachmentRef =
     emailId: string;
     providerAttachmentId: string;
     attachment: InboundAttachment;
+  }
+  | {
+    provider: "r2";
+    channelId: string;
+    r2Key: string;
+    attachment: InboundAttachment;
   };
 
 export interface StoredMessage {
@@ -45,10 +53,10 @@ const MAX_MESSAGES_PER_USER = 100;
 const MESSAGE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const CLEANUP_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
 
-// Deno KV caps a single value at 65536 bytes (the v8-serialized form). A large
-// inbound body — a long email thread, stripped HTML — would otherwise throw
-// "Value too large" and drop the message entirely. Cap the content so the whole
-// record fits, leaving headroom for metadata + serialization overhead.
+// Cap a single stored message value at 65536 bytes (serialized JSON). A large
+// inbound body — a long email thread, stripped HTML — is truncated cleanly
+// instead of bloating storage or blowing payload budgets, leaving headroom for
+// metadata + serialization overhead.
 const KV_MAX_VALUE_BYTES = 65536;
 const KV_VALUE_SAFETY_MARGIN = 2048;
 
@@ -86,13 +94,38 @@ export function fitMessageForKv(msg: StoredMessage): StoredMessage {
   };
 }
 
-// In-memory caches (hot path only, KV is the source of truth)
-const messageCache: Map<string, StoredMessage[]> = new Map();
-const responseCache: Map<string, StoredMessage[]> = new Map();
-const attachmentRefCache: Map<
+// Fallback in-memory caches (when no RelayContext is active, e.g. unit tests)
+const fallbackMessageCache: Map<string, StoredMessage[]> = new Map();
+const fallbackResponseCache: Map<string, StoredMessage[]> = new Map();
+const fallbackAttachmentRefCache: Map<
   string,
   { ref: InboundAttachmentRef; expiresAt: number }
 > = new Map();
+const fallbackReplyTargetCache: Map<string, string> = new Map();
+
+function getMessageCache(): Map<string, StoredMessage[]> {
+  return (getRelayContext()?.messageCache as Map<string, StoredMessage[]>) ??
+    fallbackMessageCache;
+}
+
+function getResponseCache(): Map<string, StoredMessage[]> {
+  return (getRelayContext()?.responseCache as Map<string, StoredMessage[]>) ??
+    fallbackResponseCache;
+}
+
+function getAttachmentRefCache(): Map<
+  string,
+  { ref: InboundAttachmentRef; expiresAt: number }
+> {
+  return (getRelayContext()?.attachmentRefCache as Map<
+    string,
+    { ref: InboundAttachmentRef; expiresAt: number }
+  >) ?? fallbackAttachmentRefCache;
+}
+
+function getReplyTargetCache(): Map<string, string> {
+  return getRelayContext()?.replyTargetCache ?? fallbackReplyTargetCache;
+}
 
 // Periodic cleanup timer
 let cleanupTimer: ReturnType<typeof setInterval> | null = null;
@@ -125,6 +158,9 @@ export function stopMessageCleanup(): void {
 export function cleanupExpiredMessages(): number {
   const cutoff = Date.now() - MESSAGE_TTL_MS;
   let removed = 0;
+  const messageCache = getMessageCache();
+  const responseCache = getResponseCache();
+  const attachmentRefCache = getAttachmentRefCache();
 
   for (const [userId, msgs] of messageCache) {
     const before = msgs.length;
@@ -186,7 +222,10 @@ export async function addInboundAttachmentRef(
   ref: InboundAttachmentRef,
 ): Promise<void> {
   const key = attachmentRefKey(userId, messageId, ref.attachment.id);
-  attachmentRefCache.set(key, { ref, expiresAt: Date.now() + MESSAGE_TTL_MS });
+  getAttachmentRefCache().set(key, {
+    ref,
+    expiresAt: Date.now() + MESSAGE_TTL_MS,
+  });
   if (isKvAvailable() && getKv()) {
     await getKv()!.set(
       ["attachment_refs", userId, messageId, ref.attachment.id],
@@ -202,10 +241,11 @@ export async function getInboundAttachmentRef(
   messageId: string,
   attachmentId: string,
 ): Promise<InboundAttachmentRef | undefined> {
+  const cache = getAttachmentRefCache();
   const cacheKey = attachmentRefKey(userId, messageId, attachmentId);
-  const cached = attachmentRefCache.get(cacheKey);
+  const cached = cache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.ref;
-  if (cached) attachmentRefCache.delete(cacheKey);
+  if (cached) cache.delete(cacheKey);
   if (isKvAvailable() && getKv()) {
     const entry = await getKv()!.get<InboundAttachmentRef>([
       "attachment_refs",
@@ -214,7 +254,7 @@ export async function getInboundAttachmentRef(
       attachmentId,
     ]);
     if (entry.value) {
-      attachmentRefCache.set(cacheKey, {
+      cache.set(cacheKey, {
         ref: entry.value,
         expiresAt: Date.now() + MESSAGE_TTL_MS,
       });
@@ -242,7 +282,7 @@ export async function addMessage(
           expireIn: MESSAGE_TTL_MS,
         }),
     );
-    // Update the watch key so kv.watch() on other isolates sees the new message
+    // Record latest message metadata for observability and reconnect replay
     await instrumentKv(
       "addMessage.lastMessage",
       () =>
@@ -254,6 +294,7 @@ export async function addMessage(
   }
 
   // Cache in memory
+  const messageCache = getMessageCache();
   let msgs = messageCache.get(userId);
   if (!msgs) {
     msgs = [];
@@ -286,18 +327,35 @@ const DELIVERY_CLAIM_TTL_MS = 10 * 60 * 1000;
 /**
  * Atomically claim delivery of one message to exactly one connection.
  *
- * When several clients connect with the SAME identity (key), each runs its own
- * `kv.watch`, so a newly-stored message fires every connection's watch and would
- * otherwise be handled by every connected agent (the same command runs N times).
- * The first connection to claim a given (user, message) wins and delivers it; the
- * losers skip. The claim key expires via `expireIn` so it never accumulates.
+ * When several clients connect with the SAME identity (key), a newly-stored
+ * message or reconnect replay must only be handled by one connected agent so
+ * the same command never runs N times. The first connection to claim a given
+ * (user, message) wins and delivers it; the losers skip. The claim key expires
+ * via `expireIn` so it never accumulates.
  *
  * Race-safe: the atomic `check({ versionstamp: null })` only commits when the key
  * was unset, so exactly one concurrent claimer succeeds. Returns true iff THIS
  * connection won and should forward the message.
  */
+export interface KvClaimable {
+  atomic(): {
+    check(
+      check: { key: string[]; versionstamp: string | null },
+    ): KvClaimableAtomic;
+  };
+}
+
+interface KvClaimableAtomic {
+  set(
+    key: string[],
+    value: unknown,
+    options?: { expireIn?: number },
+  ): KvClaimableAtomic;
+  commit(): Promise<{ ok: boolean }>;
+}
+
 export async function claimDelivery(
-  kv: Deno.Kv,
+  kv: KvClaimable,
   userId: string,
   messageId: string,
   connId: string,
@@ -322,15 +380,16 @@ export async function getMessages(
     // KV keys: ["messages", userId, timestamp, id] — sorted lexicographically
     const selector = since
       ? {
-        start: ["messages", userId, since],
-        end: ["messages", userId, "\xff"],
+        start: ["messages", userId, since] as KvKey,
+        end: ["messages", userId, "\xff"] as KvKey,
       }
-      : { prefix: ["messages", userId] as Deno.KvKey };
+      : { prefix: ["messages", userId] as KvKey };
     const iter = kv.list<StoredMessage>(selector, {
       limit: MAX_MESSAGES_PER_USER,
     });
     for await (const entry of iter) {
       const m = entry.value;
+      if (!m) continue;
       // Skip the exact `since` timestamp (we want strictly after)
       if (
         since && new Date(m.timestamp).getTime() <= new Date(since).getTime()
@@ -348,14 +407,14 @@ export async function getMessages(
   }
 
   // Fallback to in-memory cache
-  const msgs = messageCache.get(userId) || [];
+  const msgs = getMessageCache().get(userId) || [];
   if (!since) return [...msgs];
   const sinceTime = new Date(since).getTime();
   return msgs.filter((m) => new Date(m.timestamp).getTime() > sinceTime);
 }
 
 export async function clearMessages(userId: string): Promise<void> {
-  messageCache.delete(userId);
+  getMessageCache().delete(userId);
   if (isKvAvailable() && getKv()) {
     const kv = getKv()!;
     const iter = kv.list({ prefix: ["messages", userId] });
@@ -378,6 +437,7 @@ export async function addResponse(
   }
 
   // Cache in memory
+  const responseCache = getResponseCache();
   let msgs = responseCache.get(channelId);
   if (!msgs) {
     msgs = [];
@@ -397,12 +457,12 @@ export async function addResponse(
 // agent never sees this routing detail, so we record it per channel on every
 // inbound message and fall back to it when sending a reply. Persisted in KV so
 // it survives isolate restarts (in-memory token caches do not).
-const replyTargetCache: Map<string, string> = new Map();
 
 export async function setReplyTarget(
   channelId: string,
   target: string,
 ): Promise<void> {
+  const replyTargetCache = getReplyTargetCache();
   if (replyTargetCache.get(channelId) === target) return; // unchanged — skip write
   replyTargetCache.set(channelId, target);
   if (isKvAvailable() && getKv()) {
@@ -414,6 +474,7 @@ export async function setReplyTarget(
 export async function getReplyTarget(
   channelId: string,
 ): Promise<string | undefined> {
+  const replyTargetCache = getReplyTargetCache();
   const cached = replyTargetCache.get(channelId);
   if (cached) return cached;
   if (isKvAvailable() && getKv()) {
@@ -436,13 +497,14 @@ export async function getResponses(
     const msgs: StoredMessage[] = [];
     const selector = since
       ? {
-        start: ["responses", channelId, since],
-        end: ["responses", channelId, "\xff"],
+        start: ["responses", channelId, since] as KvKey,
+        end: ["responses", channelId, "\xff"] as KvKey,
       }
-      : { prefix: ["responses", channelId] as Deno.KvKey };
+      : { prefix: ["responses", channelId] as KvKey };
     const iter = kv.list<StoredMessage>(selector, { limit: 100 });
     for await (const entry of iter) {
       const m = entry.value;
+      if (!m) continue;
       if (
         since && new Date(m.timestamp).getTime() <= new Date(since).getTime()
       ) {
@@ -454,14 +516,14 @@ export async function getResponses(
   }
 
   // Fallback
-  const msgs = responseCache.get(channelId) || [];
+  const msgs = getResponseCache().get(channelId) || [];
   if (!since) return [...msgs];
   const sinceTime = new Date(since).getTime();
   return msgs.filter((m) => new Date(m.timestamp).getTime() > sinceTime);
 }
 
 export async function clearResponses(channelId: string): Promise<void> {
-  responseCache.delete(channelId);
+  getResponseCache().delete(channelId);
   if (isKvAvailable() && getKv()) {
     const kv = getKv()!;
     const iter = kv.list({ prefix: ["responses", channelId] });
@@ -487,7 +549,7 @@ export async function getMessagesForUser(
       { limit: limit * 2, reverse: true },
     );
     for await (const entry of msgIter) {
-      all.push(entry.value);
+      if (entry.value) all.push(entry.value);
     }
 
     // Outbound responses keyed by ["responses", channelId, timestamp, id]
@@ -497,14 +559,14 @@ export async function getMessagesForUser(
       { limit: limit * 4, reverse: true },
     );
     for await (const entry of respIter) {
-      if (entry.value.userId === userId) {
+      if (entry.value && entry.value.userId === userId) {
         all.push(entry.value);
       }
     }
   } else {
-    const msgs = messageCache.get(userId) || [];
+    const msgs = getMessageCache().get(userId) || [];
     all.push(...msgs);
-    for (const resps of responseCache.values()) {
+    for (const resps of getResponseCache().values()) {
       all.push(...resps.filter((r) => r.userId === userId));
     }
   }
@@ -534,6 +596,8 @@ export async function getMessagesForUser(
 export async function warmMessageCache(): Promise<void> {
   if (!isKvAvailable() || !getKv()) return;
   const kv = getKv()!;
+  const messageCache = getMessageCache();
+  const responseCache = getResponseCache();
   const t = performance.now();
   let msgCount = 0;
   let respCount = 0;
@@ -545,6 +609,7 @@ export async function warmMessageCache(): Promise<void> {
   });
   for await (const entry of msgIter) {
     const m = entry.value;
+    if (!m) continue;
     let msgs = messageCache.get(m.userId);
     if (!msgs) {
       msgs = [];
@@ -564,6 +629,7 @@ export async function warmMessageCache(): Promise<void> {
   });
   for await (const entry of respIter) {
     const m = entry.value;
+    if (!m) continue;
     let resps = responseCache.get(m.channelId);
     if (!resps) {
       resps = [];
@@ -585,8 +651,8 @@ export async function warmMessageCache(): Promise<void> {
 /** Get recent messages from in-memory cache only (instant, no KV). */
 export function getCachedRecentMessages(limit = 30): StoredMessage[] {
   const all: StoredMessage[] = [];
-  for (const msgs of messageCache.values()) all.push(...msgs);
-  for (const msgs of responseCache.values()) all.push(...msgs);
+  for (const msgs of getMessageCache().values()) all.push(...msgs);
+  for (const msgs of getResponseCache().values()) all.push(...msgs);
   all.sort((a, b) =>
     new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
   );
@@ -602,19 +668,19 @@ export async function getAllRecentMessages(
   if (isKvAvailable() && getKv()) {
     const kv = getKv()!;
     // Scan messages and responses from KV
-    for (const prefix of [["messages"], ["responses"]] as Deno.KvKey[]) {
+    for (const prefix of [["messages"], ["responses"]] as KvKey[]) {
       const iter = kv.list<StoredMessage>({ prefix }, {
         limit,
         reverse: true,
       });
       for await (const entry of iter) {
-        all.push(entry.value);
+        if (entry.value) all.push(entry.value);
       }
     }
   } else {
     // Fallback to in-memory caches
-    for (const msgs of messageCache.values()) all.push(...msgs);
-    for (const msgs of responseCache.values()) all.push(...msgs);
+    for (const msgs of getMessageCache().values()) all.push(...msgs);
+    for (const msgs of getResponseCache().values()) all.push(...msgs);
   }
 
   all.sort((a, b) =>

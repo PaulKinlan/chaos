@@ -445,7 +445,7 @@ Build a separate, minimal app that proves the SDK works independently from the m
 - Proves the SDK isn't coupled to the extension
 
 **Option B: CLI** (`packages/demo-cli/`)
-- Node.js / Deno script
+- Node.js CLI script
 - Uses `WebSocketEngine` pointing at a local engine server
 - `chaos chat "summarize this URL"`
 - `chaos agents list`

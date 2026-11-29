@@ -10,6 +10,7 @@ import { registerDiscordBot } from "./channels/discord.ts";
 import { registerEmailChannel } from "./channels/email.ts";
 import { encryptToken } from "./crypto.ts";
 import { logger } from "./logger.ts";
+import { getEnv } from "./runtime.ts";
 import type { ChannelConfig } from "@chaos/shared";
 
 export interface RegisterResult {
@@ -102,7 +103,7 @@ export async function registerEmailForUser(
   baseUrl: string,
   agentId = "",
 ): Promise<RegisterResult> {
-  const domain = Deno.env.get("CHAOS_EMAIL_DOMAIN");
+  const domain = getEnv("CHAOS_EMAIL_DOMAIN");
   if (!domain) {
     throw new Error("Email not configured (set CHAOS_EMAIL_DOMAIN)");
   }

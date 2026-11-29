@@ -522,7 +522,7 @@ export async function sendTelegramReply(
     form.append("chat_id", String(chatId));
     form.append(
       field,
-      new Blob([decodeAttachment(a) as BlobPart], { type: a.mimeType }),
+      new Blob([new Uint8Array(decodeAttachment(a))], { type: a.mimeType }),
       a.filename,
     );
     if (asCaption) form.append("caption", text);

@@ -1,10 +1,7 @@
 // MCP Server Handler unit tests
 // Tests the JSON-RPC handling, session management, and response correlation
 
-import {
-  assertEquals,
-  assertExists,
-} from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { describe, expect, test } from "vitest";
 import { handleMcpPost, handleMcpResponse } from "../channels/mcp.ts";
 import type { UserSession } from "../auth.ts";
 
@@ -48,115 +45,142 @@ function createRequest(
 
 // ── Tests ──
 
-Deno.test("MCP handler tests", async (t) => {
+describe("MCP handler tests", () => {
   const session = createMockSession();
 
-  await t.step(
-    "initialize returns protocol version and capabilities",
-    async () => {
-      const req = createRequest(createJsonRpcRequest("initialize", {
+  test("initialize returns protocol version and capabilities", async () => {
+    const req = createRequest(
+      createJsonRpcRequest("initialize", {
         protocolVersion: "2025-11-05",
         capabilities: {},
         clientInfo: { name: "test-client", version: "1.0.0" },
-      }));
-
-      const resp = await handleMcpPost("agent-123", req, session);
-      assertEquals(resp.status, 200);
-
-      const body = await resp.json();
-      assertEquals(body.jsonrpc, "2.0");
-      assertEquals(body.id, 1);
-      assertExists(body.result);
-      assertEquals(body.result.protocolVersion, "2025-11-05");
-      assertExists(body.result.capabilities);
-      assertExists(body.result.serverInfo);
-      assertEquals(body.result.serverInfo.name, "chaos-agent-agent-123");
-
-      // Should return Mcp-Session-Id header
-      const mcpSessionId = resp.headers.get("Mcp-Session-Id");
-      assertExists(mcpSessionId);
-    },
-  );
-
-  await t.step("tools/list returns built-in tools", async () => {
-    const req = createRequest(createJsonRpcRequest("tools/list"));
+      }),
+    );
 
     const resp = await handleMcpPost("agent-123", req, session);
-    assertEquals(resp.status, 200);
+    expect(resp.status).toBe(200);
 
-    const body = await resp.json();
-    assertEquals(body.jsonrpc, "2.0");
-    assertExists(body.result);
-    assertExists(body.result.tools);
+    const body = (await resp.json()) as {
+      jsonrpc: string;
+      id: number;
+      result: {
+        protocolVersion: string;
+        capabilities: unknown;
+        serverInfo: { name: string };
+      };
+    };
+    expect(body.jsonrpc).toBe("2.0");
+    expect(body.id).toBe(1);
+    expect(body.result).toBeDefined();
+    expect(body.result.protocolVersion).toBe("2025-11-05");
+    expect(body.result.capabilities).toBeDefined();
+    expect(body.result.serverInfo).toBeDefined();
+    expect(body.result.serverInfo.name).toBe("chaos-agent-agent-123");
 
-    const toolNames = body.result.tools.map((t: { name: string }) => t.name);
-    assertEquals(toolNames.includes("chat"), true);
-    assertEquals(toolNames.includes("delegate_task"), true);
-    assertEquals(toolNames.includes("read_memory"), true);
-    assertEquals(toolNames.includes("write_memory"), true);
-    assertEquals(toolNames.includes("list_files"), true);
-    assertEquals(toolNames.includes("get_status"), true);
-    assertEquals(toolNames.includes("list_artifacts"), true);
-    assertEquals(toolNames.includes("read_artifact"), true);
+    const mcpSessionId = resp.headers.get("Mcp-Session-Id");
+    expect(mcpSessionId).toBeTruthy();
   });
 
-  await t.step("tools/list returns tools with valid JSON Schema", async () => {
+  test("tools/list returns built-in tools", async () => {
+    const req = createRequest(createJsonRpcRequest("tools/list"));
+
+    const resp = await handleMcpPost("agent-123", req, session);
+    expect(resp.status).toBe(200);
+
+    const body = (await resp.json()) as {
+      jsonrpc: string;
+      result: { tools: Array<{ name: string }> };
+    };
+    expect(body.jsonrpc).toBe("2.0");
+    expect(body.result).toBeDefined();
+    expect(body.result.tools).toBeDefined();
+
+    const toolNames = body.result.tools.map((t) => t.name);
+    expect(toolNames).toContain("chat");
+    expect(toolNames).toContain("delegate_task");
+    expect(toolNames).toContain("read_memory");
+    expect(toolNames).toContain("write_memory");
+    expect(toolNames).toContain("list_files");
+    expect(toolNames).toContain("get_status");
+    expect(toolNames).toContain("list_artifacts");
+    expect(toolNames).toContain("read_artifact");
+  });
+
+  test("tools/list returns tools with valid JSON Schema", async () => {
     const req = createRequest(createJsonRpcRequest("tools/list"));
     const resp = await handleMcpPost("agent-123", req, session);
-    const body = await resp.json();
+    const body = (await resp.json()) as {
+      result: {
+        tools: Array<{
+          name: string;
+          description: string;
+          inputSchema: { type: string };
+        }>;
+      };
+    };
 
     for (const tool of body.result.tools) {
-      assertExists(tool.name);
-      assertExists(tool.description);
-      assertExists(tool.inputSchema);
-      assertEquals(tool.inputSchema.type, "object");
+      expect(tool.name).toBeDefined();
+      expect(tool.description).toBeDefined();
+      expect(tool.inputSchema).toBeDefined();
+      expect(tool.inputSchema.type).toBe("object");
     }
   });
 
-  await t.step("resources/list returns agent resources", async () => {
+  test("resources/list returns agent resources", async () => {
     const req = createRequest(createJsonRpcRequest("resources/list"));
     const resp = await handleMcpPost("agent-123", req, session);
-    const body = await resp.json();
+    const body = (await resp.json()) as {
+      result: { resources: Array<{ uri: string }> };
+    };
 
-    assertExists(body.result);
-    assertExists(body.result.resources);
-    assertEquals(body.result.resources.length >= 2, true);
+    expect(body.result).toBeDefined();
+    expect(body.result.resources).toBeDefined();
+    expect(body.result.resources.length).toBeGreaterThanOrEqual(2);
 
-    const uris = body.result.resources.map((r: { uri: string }) => r.uri);
-    assertEquals(uris.includes("chaos://agent/agent-123/activity"), true);
-    assertEquals(uris.includes("chaos://agent/agent-123/claudemd"), true);
+    const uris = body.result.resources.map((r) => r.uri);
+    expect(uris).toContain("chaos://agent/agent-123/activity");
+    expect(uris).toContain("chaos://agent/agent-123/claudemd");
   });
 
-  await t.step("prompts/list returns prompt templates", async () => {
+  test("prompts/list returns prompt templates", async () => {
     const req = createRequest(createJsonRpcRequest("prompts/list"));
     const resp = await handleMcpPost("agent-123", req, session);
-    const body = await resp.json();
+    const body = (await resp.json()) as {
+      result: { prompts: unknown[] };
+    };
 
-    assertExists(body.result);
-    assertExists(body.result.prompts);
-    assertEquals(body.result.prompts.length >= 2, true);
+    expect(body.result).toBeDefined();
+    expect(body.result.prompts).toBeDefined();
+    expect(body.result.prompts.length).toBeGreaterThanOrEqual(2);
   });
 
-  await t.step("ping returns empty result", async () => {
+  test("ping returns empty result", async () => {
     const req = createRequest(createJsonRpcRequest("ping"));
     const resp = await handleMcpPost("agent-123", req, session);
-    const body = await resp.json();
+    const body = (await resp.json()) as {
+      jsonrpc: string;
+      result: unknown;
+    };
 
-    assertEquals(body.jsonrpc, "2.0");
-    assertExists(body.result);
+    expect(body.jsonrpc).toBe("2.0");
+    expect(body.result).toBeDefined();
   });
 
-  await t.step("unknown method returns -32601", async () => {
+  test("unknown method returns -32601", async () => {
     const req = createRequest(createJsonRpcRequest("nonexistent/method"));
     const resp = await handleMcpPost("agent-123", req, session);
-    const body = await resp.json();
+    const body = (await resp.json()) as {
+      jsonrpc: string;
+      error: { code: number };
+    };
 
-    assertEquals(body.jsonrpc, "2.0");
-    assertExists(body.error);
-    assertEquals(body.error.code, -32601);
+    expect(body.jsonrpc).toBe("2.0");
+    expect(body.error).toBeDefined();
+    expect(body.error.code).toBe(-32601);
   });
 
-  await t.step("invalid JSON returns -32700", async () => {
+  test("invalid JSON returns -32700", async () => {
     const req = new Request("https://relay.example.com/mcp/agent-123", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -164,39 +188,40 @@ Deno.test("MCP handler tests", async (t) => {
     });
 
     const resp = await handleMcpPost("agent-123", req, session);
-    const body = await resp.json();
+    const body = (await resp.json()) as { error: { code: number } };
 
-    assertEquals(resp.status, 400);
-    assertEquals(body.error.code, -32700);
+    expect(resp.status).toBe(400);
+    expect(body.error.code).toBe(-32700);
   });
 
-  await t.step(
-    "tools/call without extension returns offline error",
-    async () => {
-      const req = createRequest(createJsonRpcRequest("tools/call", {
+  test("tools/call without extension returns offline error", async () => {
+    const req = createRequest(
+      createJsonRpcRequest("tools/call", {
         name: "chat",
         arguments: { message: "Hello" },
-      }));
+      }),
+    );
 
-      const resp = await handleMcpPost("agent-123", req, session);
-      const body = await resp.json();
-
-      assertExists(body.error);
-      assertEquals(body.error.code, -32000);
-      assertEquals(body.error.message.includes("offline"), true);
-    },
-  );
-
-  await t.step("tools/call without tool name returns -32602", async () => {
-    const req = createRequest(createJsonRpcRequest("tools/call", {}));
     const resp = await handleMcpPost("agent-123", req, session);
-    const body = await resp.json();
+    const body = (await resp.json()) as {
+      error: { code: number; message: string };
+    };
 
-    assertExists(body.error);
-    assertEquals(body.error.code, -32602);
+    expect(body.error).toBeDefined();
+    expect(body.error.code).toBe(-32000);
+    expect(body.error.message).toContain("offline");
   });
 
-  await t.step("batch request handles multiple JSON-RPC requests", async () => {
+  test("tools/call without tool name returns -32602", async () => {
+    const req = createRequest(createJsonRpcRequest("tools/call", {}));
+    const resp = await handleMcpPost("agent-123", req, session);
+    const body = (await resp.json()) as { error: { code: number } };
+
+    expect(body.error).toBeDefined();
+    expect(body.error.code).toBe(-32602);
+  });
+
+  test("batch request handles multiple JSON-RPC requests", async () => {
     const batch = JSON.stringify([
       { jsonrpc: "2.0", id: 1, method: "tools/list" },
       { jsonrpc: "2.0", id: 2, method: "resources/list" },
@@ -209,34 +234,34 @@ Deno.test("MCP handler tests", async (t) => {
     });
 
     const resp = await handleMcpPost("agent-123", req, session);
-    const body = await resp.json();
+    const body = (await resp.json()) as Array<{ id: number }>;
 
-    assertEquals(Array.isArray(body), true);
-    assertEquals(body.length, 3);
-    assertEquals(body[0].id, 1);
-    assertEquals(body[1].id, 2);
-    assertEquals(body[2].id, 3);
+    expect(Array.isArray(body)).toBe(true);
+    expect(body).toHaveLength(3);
+    expect(body[0].id).toBe(1);
+    expect(body[1].id).toBe(2);
+    expect(body[2].id).toBe(3);
   });
 
-  await t.step("notification (no id) returns 202", async () => {
-    const req = createRequest(JSON.stringify({
-      jsonrpc: "2.0",
-      method: "notifications/initialized",
-    }));
+  test("notification (no id) returns 202", async () => {
+    const req = createRequest(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "notifications/initialized",
+      }),
+    );
 
     const resp = await handleMcpPost("agent-123", req, session);
-    assertEquals(resp.status, 202);
+    expect(resp.status).toBe(202);
   });
 
-  await t.step("handleMcpResponse resolves pending requests", async () => {
-    // This tests the correlation mechanism
-    // Since we can't easily create a pending request without a connected extension,
-    // we test that unknown correlation IDs are handled gracefully
-    handleMcpResponse("unknown-id", {
-      jsonrpc: "2.0",
-      id: 1,
-      result: { ok: true },
-    });
-    // Should not throw — just logs a warning
+  test("handleMcpResponse resolves pending requests", () => {
+    expect(() =>
+      handleMcpResponse("unknown-id", {
+        jsonrpc: "2.0",
+        id: 1,
+        result: { ok: true },
+      })
+    ).not.toThrow();
   });
 });

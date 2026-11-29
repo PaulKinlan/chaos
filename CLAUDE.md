@@ -60,13 +60,13 @@ If you're making 3+ related changes in a batch, update docs BEFORE committing th
 
 When modifying `packages/server/`:
 
-1. **Run `deno fmt packages/server/src/`** — format all server code
-2. **Run `deno check packages/server/src/main.ts`** — type-check must pass
-3. **Run conformance tests** — start the server locally, then run:
+1. **Run `npm run typecheck` (in `packages/server/`)** — TypeScript strict check (`tsc --noEmit`) must pass across `src/`, `test/`, and `tests/`.
+2. **Run unit & Cloudflare Workers tests** — `npm test` in `packages/server/` (runs both `vitest.unit.config.ts` and `@cloudflare/vitest-pool-workers` in `vitest.config.ts`).
+3. **Run conformance tests** — start the server locally (`npm run dev` via Wrangler) or target a deployed Worker, then run:
+   ```bash
+   cd packages/server && RELAY_URL=http://localhost:8787 npm run test:conformance
    ```
-   cd packages/server && RELAY_URL=http://localhost:8787 deno task test:conformance
-   ```
-   All 38+ tests must pass. If your change breaks a test, fix the server OR update the test (and document why).
+   All conformance tests must pass. If your change breaks a test, fix the server OR update the test (and document why).
 4. **Update `docs/relay-openapi.yaml`** if you:
    - Add, remove, or rename an endpoint
    - Change request/response schemas

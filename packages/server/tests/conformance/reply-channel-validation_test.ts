@@ -7,10 +7,7 @@
 // the channel the relay actually resolved, so the confirmation is an
 // observation, not an echo of the request.
 
-import {
-  assertEquals,
-  assertExists,
-} from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { expect, test } from "vitest";
 import { authedFetch, getBaseUrl, register } from "./helpers.ts";
 
 const base = getBaseUrl();
@@ -21,36 +18,52 @@ function wsUrl(path: string): string {
 
 function connectWs(url: string): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
+    let settled = false;
     const ws = new WebSocket(url);
     const timeout = setTimeout(() => {
-      ws.close();
+      if (settled) return;
+      settled = true;
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
       reject(new Error("WebSocket connection timed out"));
-    }, 5000);
-    ws.onopen = () => {
+    }, 10_000);
+    ws.addEventListener("open", () => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timeout);
       resolve(ws);
-    };
-    ws.onerror = (e) => {
+    });
+    ws.addEventListener("error", () => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timeout);
-      reject(
-        new Error(`WebSocket error: ${(e as ErrorEvent).message || "unknown"}`),
-      );
-    };
+      reject(new Error("WebSocket connection error"));
+    });
+    ws.addEventListener("close", (ev) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      reject(new Error(`WebSocket closed before open (${ev.code})`));
+    });
   });
 }
 
 function waitForMessage(
   ws: WebSocket,
   predicate: (data: Record<string, unknown>) => boolean,
-  timeoutMs = 10000,
+  timeoutMs = 10_000,
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
+      ws.removeEventListener("message", handler);
       reject(new Error("Timed out waiting for WebSocket message"));
     }, timeoutMs);
     const handler = (event: MessageEvent) => {
       try {
-        const data = JSON.parse(event.data);
+        const data = JSON.parse(String(event.data)) as Record<string, unknown>;
         if (predicate(data)) {
           clearTimeout(timeout);
           ws.removeEventListener("message", handler);
@@ -65,10 +78,19 @@ function waitForMessage(
 }
 
 async function closeWs(ws: WebSocket): Promise<void> {
-  ws.close();
+  if (ws.readyState === WebSocket.CLOSED) return;
   await new Promise<void>((resolve) => {
-    ws.onclose = () => resolve();
-    if (ws.readyState === WebSocket.CLOSED) resolve();
+    const timer = setTimeout(resolve, 1000);
+    ws.addEventListener("close", () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+    try {
+      ws.close();
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
   });
 }
 
@@ -85,13 +107,15 @@ async function createWebhookChannel(
     },
     creds,
   );
-  assertEquals(createResp.status, 201);
-  const { channel } = await createResp.json();
-  assertExists(channel.id);
+  expect(createResp.status).toBe(201);
+  const { channel } = (await createResp.json()) as {
+    channel: { id: string; name?: string };
+  };
+  expect(channel.id).toBeDefined();
   return channel;
 }
 
-Deno.test("POST /reply with an unknown channelId is refused by name", async () => {
+test("POST /reply with an unknown channelId is refused by name", async () => {
   const creds = await register();
   const bogus = crypto.randomUUID();
 
@@ -109,20 +133,14 @@ Deno.test("POST /reply with an unknown channelId is refused by name", async () =
     creds,
   );
 
-  const okRange = resp.status >= 200 && resp.status < 300;
-  assertEquals(okRange, false, `expected a refusal, got HTTP ${resp.status}`);
-  const data = await resp.json();
-  assertEquals(data.ok ?? false, false, "a refusal must not report ok:true");
-  assertExists(data.error, "a refusal must carry the reason");
-  // The reason must name the channelId so the caller can see the typo.
-  assertEquals(
-    String(data.error).includes(bogus),
-    true,
-    "refusal must name the unknown channelId",
-  );
+  expect(resp.status >= 200 && resp.status < 300).toBe(false);
+  const data = (await resp.json()) as { ok?: boolean; error?: string };
+  expect(data.ok ?? false).toBe(false);
+  expect(data.error).toBeDefined();
+  expect(String(data.error)).toContain(bogus);
 });
 
-Deno.test("POST /reply with a channelType mismatch is refused naming both types", async () => {
+test("POST /reply with a channelType mismatch is refused naming both types", async () => {
   const creds = await register();
   const channel = await createWebhookChannel(creds);
 
@@ -132,7 +150,6 @@ Deno.test("POST /reply with a channelType mismatch is refused naming both types"
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        // Same id, wrong type — this is the near-miss typo shape.
         channelType: "telegram",
         channelId: channel.id,
         content: "wrong type on purpose",
@@ -141,19 +158,15 @@ Deno.test("POST /reply with a channelType mismatch is refused naming both types"
     creds,
   );
 
-  const okRange = resp.status >= 200 && resp.status < 300;
-  assertEquals(okRange, false, `expected a refusal, got HTTP ${resp.status}`);
-  const data = await resp.json();
-  assertExists(data.error, "a refusal must carry the reason");
+  expect(resp.status >= 200 && resp.status < 300).toBe(false);
+  const data = (await resp.json()) as { error?: string };
+  expect(data.error).toBeDefined();
   const reason = String(data.error);
-  assertEquals(
-    reason.includes("telegram") && reason.includes("webhook"),
-    true,
-    `refusal must name both the requested and the actual type, got: ${reason}`,
-  );
+  expect(reason).toContain("telegram");
+  expect(reason).toContain("webhook");
 });
 
-Deno.test("POST /reply to a known channel succeeds and names the resolved channel", async () => {
+test("POST /reply to a known channel succeeds and names the resolved channel", async () => {
   const creds = await register();
   const channel = await createWebhookChannel(creds);
 
@@ -170,25 +183,23 @@ Deno.test("POST /reply to a known channel succeeds and names the resolved channe
     },
     creds,
   );
-  assertEquals(resp.status, 200);
-  const data = await resp.json();
-  assertEquals(data.ok, true);
-  assertExists(data.responseId);
-
-  // The success result carries the channel the relay actually resolved —
-  // id, type, and a human label — so a client can confirm against
-  // observation, not against its own request echo.
-  assertExists(data.channel, "success must name the resolved channel");
-  assertEquals(data.channel.id, channel.id);
-  assertEquals(data.channel.type, "webhook");
-  assertEquals(
+  expect(resp.status).toBe(200);
+  const data = (await resp.json()) as {
+    ok: boolean;
+    responseId: string;
+    channel: { id: string; type: string; label: string };
+  };
+  expect(data.ok).toBe(true);
+  expect(data.responseId).toBeDefined();
+  expect(data.channel).toBeDefined();
+  expect(data.channel.id).toBe(channel.id);
+  expect(data.channel.type).toBe("webhook");
+  expect(
     typeof data.channel.label === "string" && data.channel.label.length > 0,
-    true,
-    "resolved channel must carry a non-empty human label",
-  );
+  ).toBe(true);
 });
 
-Deno.test("WebSocket reply to an unknown channelId is refused by name in the ack", async () => {
+test("WebSocket reply to an unknown channelId is refused by name in the ack", async () => {
   const creds = await register();
   const bogus = crypto.randomUUID();
   const ws = await connectWs(wsUrl(`/ws?token=${creds.apiKey}`));
@@ -208,25 +219,14 @@ Deno.test("WebSocket reply to an unknown channelId is refused by name in the ack
       (data) => data.type === "reply_ack" || data.type === "error",
       5000,
     );
-    // Either a negative reply_ack or an error frame — what must NOT happen is
-    // an ok:true that reads as delivery for a channel that does not exist.
-    assertEquals(
-      ack.ok ?? false,
-      false,
-      `expected a refusal, got: ${JSON.stringify(ack)}`,
-    );
-    const reason = String(ack.error ?? "");
-    assertEquals(
-      reason.includes(bogus),
-      true,
-      `refusal must name the unknown channelId, got: ${reason}`,
-    );
+    expect(ack.ok ?? false).toBe(false);
+    expect(String(ack.error ?? "")).toContain(bogus);
   } finally {
     await closeWs(ws);
   }
 });
 
-Deno.test("WebSocket reply to a known channel names the resolved channel in the ack", async () => {
+test("WebSocket reply to a known channel names the resolved channel in the ack", async () => {
   const creds = await register();
   const channel = await createWebhookChannel(creds);
   const ws = await connectWs(wsUrl(`/ws?token=${creds.apiKey}`));
@@ -246,17 +246,16 @@ Deno.test("WebSocket reply to a known channel names the resolved channel in the 
       (data) => data.type === "reply_ack",
       5000,
     );
-    assertEquals(ack.ok, true);
-    assertExists(ack.responseId);
+    expect(ack.ok).toBe(true);
+    expect(ack.responseId).toBeDefined();
     const resolved = ack.channel as Record<string, unknown> | undefined;
-    assertExists(resolved, "ack must name the resolved channel");
-    assertEquals(resolved!.id, channel.id);
-    assertEquals(resolved!.type, "webhook");
-    assertEquals(
-      typeof resolved!.label === "string" && resolved!.label.length > 0,
-      true,
-      "resolved channel must carry a non-empty human label",
-    );
+    expect(resolved).toBeDefined();
+    expect(resolved!.id).toBe(channel.id);
+    expect(resolved!.type).toBe("webhook");
+    expect(
+      typeof resolved!.label === "string" &&
+        (resolved!.label as string).length > 0,
+    ).toBe(true);
   } finally {
     await closeWs(ws);
   }

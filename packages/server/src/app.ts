@@ -18,7 +18,7 @@ import type { ChannelConfig } from "@chaos/shared";
 const DEVICE_LINK_TTL_MS = 5 * 60 * 1000; // 5 minutes to redeem
 const APP_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24h browser session
 
-// ── Device-link + app-session (all in Deno KV, expiring) ──
+// ── Device-link + app-session (in Durable Object SQLite KV, expiring) ──
 
 /** Mint a one-time device-link token bound to userId. Returns null if KV down. */
 export async function mintDeviceLink(

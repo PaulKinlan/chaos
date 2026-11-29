@@ -1,30 +1,31 @@
 // Conformance tests: GET /health
 // Verifies the health endpoint returns expected status and version info.
 
-import {
-  assertEquals,
-  assertExists,
-} from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { expect, test } from "vitest";
 import { getBaseUrl } from "./helpers.ts";
 
-Deno.test("GET /health returns 200 with status ok and version", async () => {
+test("GET /health returns 200 with status ok and version", async () => {
   const base = getBaseUrl();
   const resp = await fetch(`${base}/health`);
-  assertEquals(resp.status, 200);
+  expect(resp.status).toBe(200);
 
-  const data = await resp.json();
-  assertEquals(data.status, "ok");
-  assertExists(data.version, "response should include a version field");
-  assertEquals(typeof data.version, "string");
+  const data = (await resp.json()) as { status: string; version: string };
+  expect(data.status).toBe("ok");
+  expect(data.version).toBeDefined();
+  expect(typeof data.version).toBe("string");
 });
 
-Deno.test("GET /health includes kv and websockets fields", async () => {
+test("GET /health includes kv and websockets fields", async () => {
   const base = getBaseUrl();
   const resp = await fetch(`${base}/health`);
-  assertEquals(resp.status, 200);
+  expect(resp.status).toBe(200);
 
-  const data = await resp.json();
-  assertEquals(typeof data.kv, "boolean");
-  assertEquals(typeof data.websockets, "number");
-  assertEquals(typeof data.uptime, "number");
+  const data = (await resp.json()) as {
+    kv: boolean;
+    websockets: number;
+    uptime: number;
+  };
+  expect(typeof data.kv).toBe("boolean");
+  expect(typeof data.websockets).toBe("number");
+  expect(typeof data.uptime).toBe("number");
 });

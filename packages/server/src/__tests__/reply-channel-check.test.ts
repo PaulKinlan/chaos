@@ -1,7 +1,7 @@
 // checkReplyChannel: the journal-xk4 guard — a reply must name a registered
 // channel before anything is stored or sent, and success resolves to the
 // channel identity the relay actually dispatched to.
-import { assert, assertEquals } from "jsr:@std/assert";
+import { describe, expect, test } from "vitest";
 import type { ChannelConfig } from "@chaos/shared";
 import { channelLabel, checkReplyChannel } from "../channels/responder.ts";
 
@@ -17,77 +17,81 @@ function ch(over: Partial<ChannelConfig>): ChannelConfig {
   };
 }
 
-Deno.test("checkReplyChannel", async (t) => {
-  await t.step("unknown channelId is refused and names the id", () => {
-    const res = checkReplyChannel(
-      [ch({ id: "real", type: "telegram" })],
-      { channelType: "telegram", channelId: "typo-426c" },
-    );
-    assertEquals(res.ok, false);
+describe("checkReplyChannel", () => {
+  test("unknown channelId is refused and names the id", () => {
+    const res = checkReplyChannel([ch({ id: "real", type: "telegram" })], {
+      channelType: "telegram",
+      channelId: "typo-426c",
+    });
+    expect(res.ok).toBe(false);
     if (!res.ok) {
-      assert(res.error.includes("typo-426c"), "must name the unknown id");
-      assert(res.error.includes("real"), "must list the registered channel");
-      assert(res.error.includes("Refused"), "must say nothing was sent");
+      expect(res.error).toContain("typo-426c");
+      expect(res.error).toContain("real");
+      expect(res.error).toContain("Refused");
     }
   });
 
-  await t.step("no channels at all is refused with a bare reason", () => {
+  test("no channels at all is refused with a bare reason", () => {
     const res = checkReplyChannel([], {
       channelType: "telegram",
       channelId: "x",
     });
-    assertEquals(res.ok, false);
+    expect(res.ok).toBe(false);
     if (!res.ok) {
-      assert(res.error.includes("no registered channels"));
+      expect(res.error).toContain("no registered channels");
     }
   });
 
-  await t.step("type mismatch is refused naming both types", () => {
-    const res = checkReplyChannel(
-      [ch({ id: "wh", type: "webhook" })],
-      { channelType: "telegram", channelId: "wh" },
-    );
-    assertEquals(res.ok, false);
+  test("type mismatch is refused naming both types", () => {
+    const res = checkReplyChannel([ch({ id: "wh", type: "webhook" })], {
+      channelType: "telegram",
+      channelId: "wh",
+    });
+    expect(res.ok).toBe(false);
     if (!res.ok) {
-      assert(res.error.includes('"telegram"'), "names requested type");
-      assert(res.error.includes('"webhook"'), "names actual type");
+      expect(res.error).toContain('"telegram"');
+      expect(res.error).toContain('"webhook"');
     }
   });
 
-  await t.step("matching id and type resolves the channel", () => {
+  test("matching id and type resolves the channel", () => {
     const res = checkReplyChannel(
       [ch({ id: "wh", type: "webhook", name: "Deploys" })],
       { channelType: "webhook", channelId: "wh" },
     );
-    assert(res.ok);
-    assertEquals(res.channel.id, "wh");
-    assertEquals(res.channel.type, "webhook");
-    assertEquals(res.channel.label, "Deploys");
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.channel.id).toBe("wh");
+      expect(res.channel.type).toBe("webhook");
+      expect(res.channel.label).toBe("Deploys");
+    }
   });
 
-  await t.step("absent channelType skips the mismatch check", () => {
+  test("absent channelType skips the mismatch check", () => {
     const res = checkReplyChannel(
-      [ch({
-        id: "tg",
-        type: "telegram",
-        metadata: { botUsername: "paul_bot" },
-      })],
+      [
+        ch({
+          id: "tg",
+          type: "telegram",
+          metadata: { botUsername: "paul_bot" },
+        }),
+      ],
       { channelType: "", channelId: "tg" },
     );
-    assert(res.ok);
-    assertEquals(res.channel.type, "telegram");
-    assertEquals(res.channel.label, "@paul_bot");
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.channel.type).toBe("telegram");
+      expect(res.channel.label).toBe("@paul_bot");
+    }
   });
 
-  await t.step("label prefers name + handle, falls back to the id", () => {
-    assertEquals(
+  test("label prefers name + handle, falls back to the id", () => {
+    expect(
       channelLabel(ch({ name: "Alerts", metadata: { botUsername: "bot" } })),
-      "Alerts (@bot)",
-    );
-    assertEquals(
+    ).toBe("Alerts (@bot)");
+    expect(
       channelLabel(ch({ metadata: { inboundAddress: "a@relay.example" } })),
-      "a@relay.example",
-    );
-    assertEquals(channelLabel(ch({ id: "plain-id" })), "plain-id");
+    ).toBe("a@relay.example");
+    expect(channelLabel(ch({ id: "plain-id" }))).toBe("plain-id");
   });
 });

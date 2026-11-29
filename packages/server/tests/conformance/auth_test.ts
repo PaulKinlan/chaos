@@ -1,13 +1,8 @@
 // Conformance tests: Authentication and registration
 // Verifies registration, session reclaim, and auth rejection behaviour.
 
+import { expect, test } from "vitest";
 import {
-  assertEquals,
-  assertExists,
-  assertNotEquals,
-} from "https://deno.land/std@0.224.0/assert/mod.ts";
-import {
-  authedFetch,
   generateKeyPair,
   getBaseUrl,
   hashBody,
@@ -18,7 +13,7 @@ import {
 
 const base = getBaseUrl();
 
-Deno.test("Registration with public key returns userId, apiKey, and serverPublicKey", async () => {
+test("Registration with public key returns userId, apiKey, and serverPublicKey", async () => {
   const keyPair = await generateKeyPair();
   const resp = await fetch(`${base}/auth/register`, {
     method: "POST",
@@ -26,104 +21,90 @@ Deno.test("Registration with public key returns userId, apiKey, and serverPublic
     body: JSON.stringify({ publicKey: keyPair.publicKeyJwk }),
   });
 
-  assertEquals(resp.status, 200);
-  const data = await resp.json();
-  assertExists(data.userId, "should return userId");
-  assertExists(data.apiKey, "should return apiKey");
-  assertExists(data.serverPublicKey, "should return serverPublicKey");
-  assertEquals(typeof data.userId, "string");
-  assertEquals(typeof data.apiKey, "string");
+  expect(resp.status).toBe(200);
+  const data = (await resp.json()) as {
+    userId: string;
+    apiKey: string;
+    serverPublicKey: JsonWebKey;
+  };
+  expect(data.userId).toBeDefined();
+  expect(data.apiKey).toBeDefined();
+  expect(data.serverPublicKey).toBeDefined();
+  expect(typeof data.userId).toBe("string");
+  expect(typeof data.apiKey).toBe("string");
 });
 
-Deno.test("Registration without public key works (legacy)", async () => {
+test("Registration without public key works (legacy)", async () => {
   const resp = await fetch(`${base}/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({}),
   });
 
-  assertEquals(resp.status, 200);
-  const data = await resp.json();
-  assertExists(data.userId);
-  assertExists(data.apiKey);
+  expect(resp.status).toBe(200);
+  const data = (await resp.json()) as { userId: string; apiKey: string };
+  expect(data.userId).toBeDefined();
+  expect(data.apiKey).toBeDefined();
 });
 
-Deno.test("Same public key reclaims existing session", async () => {
+test("Same public key reclaims existing session", async () => {
   const keyPair = await generateKeyPair();
 
-  // First registration
   const resp1 = await fetch(`${base}/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ publicKey: keyPair.publicKeyJwk }),
   });
-  assertEquals(resp1.status, 200);
-  const data1 = await resp1.json();
+  expect(resp1.status).toBe(200);
+  const data1 = (await resp1.json()) as { userId: string; apiKey: string };
 
-  // Second registration with the same key
   const resp2 = await fetch(`${base}/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ publicKey: keyPair.publicKeyJwk }),
   });
-  assertEquals(resp2.status, 200);
-  const data2 = await resp2.json();
+  expect(resp2.status).toBe(200);
+  const data2 = (await resp2.json()) as { userId: string; apiKey: string };
 
-  // Should get the same userId back
-  assertEquals(
-    data2.userId,
-    data1.userId,
-    "same public key should reclaim the same userId",
-  );
-  assertEquals(
-    data2.apiKey,
-    data1.apiKey,
-    "same public key should reclaim the same apiKey",
-  );
+  expect(data2.userId).toBe(data1.userId);
+  expect(data2.apiKey).toBe(data1.apiKey);
 });
 
-Deno.test("Invalid Bearer token returns 401 on authenticated endpoint", async () => {
+test("Invalid Bearer token returns 401 on authenticated endpoint", async () => {
   const resp = await fetch(`${base}/channels`, {
     headers: { Authorization: "Bearer invalid-token-that-does-not-exist" },
   });
-  assertEquals(resp.status, 401);
-  const data = await resp.json();
-  assertExists(data.error);
+  expect(resp.status).toBe(401);
+  const data = (await resp.json()) as { error?: string };
+  expect(data.error).toBeDefined();
 });
 
-Deno.test("Missing Authorization header returns 401 on authenticated endpoint", async () => {
+test("Missing Authorization header returns 401 on authenticated endpoint", async () => {
   const resp = await fetch(`${base}/channels`);
-  assertEquals(resp.status, 401);
-  const data = await resp.json();
-  assertExists(data.error);
+  expect(resp.status).toBe(401);
+  const data = (await resp.json()) as { error?: string };
+  expect(data.error).toBeDefined();
 });
 
-Deno.test("Signed session requires signature headers — missing headers rejected", async () => {
-  // Register with a public key
+test("Signed session requires signature headers — missing headers rejected", async () => {
   const keyPair = await generateKeyPair();
   const regResp = await fetch(`${base}/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ publicKey: keyPair.publicKeyJwk }),
   });
-  const { apiKey } = await regResp.json();
+  const { apiKey } = (await regResp.json()) as { apiKey: string };
 
-  // Try to access an authenticated endpoint with only Bearer (no signature headers)
   const resp = await fetch(`${base}/channels`, {
     headers: { Authorization: `Bearer ${apiKey}` },
   });
-  assertEquals(
-    resp.status,
-    401,
-    "session with public key must include signature headers",
-  );
+  expect(resp.status).toBe(401);
   await resp.body?.cancel();
 });
 
-Deno.test("Stale timestamp rejected", async () => {
+test("Stale timestamp rejected", async () => {
   const creds = await register();
   const path = "/channels";
-  // Timestamp from 10 minutes ago (server allows 5 min window)
   const staleTimestamp = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   const nonce = crypto.randomUUID();
   const bodyHashHex = await hashBody("");
@@ -144,11 +125,11 @@ Deno.test("Stale timestamp rejected", async () => {
     },
   });
 
-  assertEquals(resp.status, 401, "stale timestamp should be rejected");
+  expect(resp.status).toBe(401);
   await resp.body?.cancel();
 });
 
-Deno.test("Replayed nonce rejected", async () => {
+test("Replayed nonce rejected", async () => {
   const creds = await register();
   const path = "/channels";
   const timestamp = new Date().toISOString();
@@ -169,13 +150,10 @@ Deno.test("Replayed nonce rejected", async () => {
     "X-Signature": signature,
   };
 
-  // First request should succeed
   const resp1 = await fetch(`${base}${path}`, { headers });
-  assertEquals(resp1.status, 200, "first request should succeed");
+  expect(resp1.status).toBe(200);
   await resp1.body?.cancel();
 
-  // Second request with same nonce should be rejected
-  // Need a fresh timestamp but keep the same nonce
   const timestamp2 = new Date().toISOString();
   const signature2 = await signRequest(
     creds.privateKey,
@@ -193,21 +171,21 @@ Deno.test("Replayed nonce rejected", async () => {
       "X-Signature": signature2,
     },
   });
-  assertEquals(resp2.status, 401, "replayed nonce should be rejected");
+  expect(resp2.status).toBe(401);
   await resp2.body?.cancel();
 });
 
-Deno.test("Legacy session (no public key) can access endpoints without signatures", async () => {
+test("Legacy session (no public key) can access endpoints without signatures", async () => {
   const { apiKey } = await registerLegacy();
   const resp = await fetch(`${base}/channels`, {
     headers: { Authorization: `Bearer ${apiKey}` },
   });
-  assertEquals(resp.status, 200);
-  const data = await resp.json();
-  assertExists(data.channels, "should return channels array");
+  expect(resp.status).toBe(200);
+  const data = (await resp.json()) as { channels: unknown[] };
+  expect(data.channels).toBeDefined();
 });
 
-Deno.test("Different public keys produce different sessions", async () => {
+test("Different public keys produce different sessions", async () => {
   const kp1 = await generateKeyPair();
   const kp2 = await generateKeyPair();
 
@@ -216,15 +194,15 @@ Deno.test("Different public keys produce different sessions", async () => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ publicKey: kp1.publicKeyJwk }),
   });
-  const data1 = await resp1.json();
+  const data1 = (await resp1.json()) as { userId: string; apiKey: string };
 
   const resp2 = await fetch(`${base}/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ publicKey: kp2.publicKeyJwk }),
   });
-  const data2 = await resp2.json();
+  const data2 = (await resp2.json()) as { userId: string; apiKey: string };
 
-  assertNotEquals(data1.userId, data2.userId);
-  assertNotEquals(data1.apiKey, data2.apiKey);
+  expect(data1.userId).not.toBe(data2.userId);
+  expect(data1.apiKey).not.toBe(data2.apiKey);
 });

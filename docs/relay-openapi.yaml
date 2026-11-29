@@ -55,8 +55,8 @@ info:
 servers:
   - url: http://localhost:8787
     description: Local development
-  - url: https://chaos-relay.deno.dev
-    description: Deno Deploy (production)
+  - url: https://chaos-relay.com
+    description: Cloudflare Workers (production)
 
 tags:
   - name: Public
@@ -293,7 +293,7 @@ components:
           example: "0.1.0"
         kv:
           type: boolean
-          description: Whether Deno KV opened at boot (a flag, not a live check).
+          description: Whether Durable Object SQLite KV storage is available (use `?deep=1` for a live round-trip check).
           example: true
         kvStats:
           type: object
@@ -1496,8 +1496,9 @@ paths:
         **On connect:** The server sends any messages from the last 5 minutes
         that may have been missed during reconnection.
 
-        **KV Watch:** On Deno Deploy, the server uses `kv.watch()` to push
-        new messages in real time, even across isolates.
+        **WebSocket Hibernation:** On Cloudflare Workers, `ChaosRelayDO` manages
+        hibernatable WebSockets and pushes new messages in real time with atomic
+        per-message delivery claims.
 
         ### Server -> Client messages
 

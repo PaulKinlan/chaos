@@ -1,5 +1,7 @@
 // Structured JSON logger for CHAOS relay server
 
+import { getEnv, getRelayContext } from "./runtime.ts";
+
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 const LOG_LEVELS: Record<LogLevel, number> = {
@@ -9,10 +11,6 @@ const LOG_LEVELS: Record<LogLevel, number> = {
   error: 3,
 };
 
-const configuredLevel: LogLevel = (Deno.env.get("LOG_LEVEL") as LogLevel) ||
-  "info";
-const configuredLevelNum = LOG_LEVELS[configuredLevel] ?? LOG_LEVELS.info;
-
 interface LogEntry {
   timestamp: string;
   level: LogLevel;
@@ -20,8 +18,6 @@ interface LogEntry {
   message: string;
   [key: string]: unknown;
 }
-
-const LOG_FORMAT = Deno.env.get("LOG_FORMAT") || "pretty"; // 'json' or 'pretty'
 
 const LEVEL_COLORS: Record<LogLevel, string> = {
   debug: "\x1b[90m", // gray
@@ -37,11 +33,20 @@ function emit(
   message: string,
   data?: Record<string, unknown>,
 ): void {
+  const configuredLevel = (getEnv("LOG_LEVEL") as LogLevel | undefined) ||
+    "info";
+  const configuredLevelNum = LOG_LEVELS[configuredLevel] ?? LOG_LEVELS.info;
   if (LOG_LEVELS[level] < configuredLevelNum) return;
+
+  const ctx = getRelayContext();
+  const defaultFormat = ctx?.runtime === "cloudflare-workers"
+    ? "json"
+    : "pretty";
+  const logFormat = getEnv("LOG_FORMAT") || defaultFormat;
 
   const ts = new Date().toISOString();
 
-  if (LOG_FORMAT === "json") {
+  if (logFormat === "json") {
     const entry: LogEntry = {
       timestamp: ts,
       level,

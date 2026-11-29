@@ -6,7 +6,7 @@
 - [x] `packages/` directory structure (extension, server, shared, web)
 - [x] npm workspaces configured in root `package.json`
 - [x] `packages/shared/src/types.ts` with shared types (ChannelConfig, ChannelMessage, ChannelResponse, etc.)
-- [x] `packages/server/` — Deno runtime with KV persistence, WebSocket, kv.watch(), admin dashboard
+- [x] `packages/server/` — Cloudflare Workers (`ChaosRelayDO` SQLite + WebSocket Hibernation + R2 + Email Routing), admin dashboard
 - [x] `packages/web/` scaffolded (not yet built out)
 
 ### Phase 1: Core channel infrastructure — DONE
@@ -67,13 +67,13 @@
 - [x] Server keypair persisted in KV (survives isolate restarts)
 - [x] Admin dashboard with session cookie auth (24hr TTL, HttpOnly, SameSite=Strict)
 
-### Server Persistence — DONE (different from plan)
-**Note: We chose Deno Deploy + KV, not Cloudflare Workers + D1:**
-- [x] Deno KV for: sessions, messages, responses, server keypair, admin sessions, pubkey index, event log
-- [x] Messages stored with 24hr TTL (expireIn)
-- [x] In-memory Maps as cache only, KV is source of truth
-- [x] kv.watch() for cross-isolate WebSocket message delivery
-- [x] Lazy initialization to avoid blocking Deno Deploy warmup
+### Server Persistence — DONE (Cloudflare Durable Object SQLite + R2)
+**Implemented on Cloudflare Workers (`ChaosRelayDO`):**
+- [x] Durable Object SQLite KV adapter for: sessions, messages, responses, server keypair, admin sessions, pubkey index, delivery claims, event log
+- [x] Messages stored with 24hr TTL (alarm-driven purging + read-time expiry)
+- [x] In-memory Maps as cache only, Durable Object SQLite is source of truth
+- [x] WebSocket Hibernation API inside `ChaosRelayDO` for real-time delivery + zero-wake edge ping/pong
+- [x] Cloudflare R2 (`chaos-attachments`) for bounded inbound email attachments
 
 ### Real-time Delivery — DONE
 - [x] WebSocket endpoint (`/ws?token=apiKey`)
@@ -119,7 +119,7 @@ The Chrome extension's service worker connects directly to external services.
 
 ### Option B: External relay server (recommended)
 
-A lightweight relay server (Cloudflare Worker, Deno Deploy, or similar) receives messages from external channels and forwards them to the extension via a push mechanism.
+A lightweight relay server (Cloudflare Workers with Durable Objects, or self-hosted via Wrangler/Docker) receives messages from external channels and forwards them to the extension via a push mechanism.
 
 ```
 Discord → Relay Server → Chrome Extension (via polling or push)
@@ -144,14 +144,14 @@ Use email as the universal channel, like emaila.gent does. External services (Di
 **Pros**: Simple. Email is universal. emaila.gent already has the pattern.
 **Cons**: Slow (email delivery + polling). Not real-time. Email-specific formatting issues.
 
-## Implemented: Option B with Deno Deploy
+## Implemented: Option B with Cloudflare Workers
 
 ### Relay Server (packages/server/)
 
-A Deno server deployed on Deno Deploy:
-- Receives webhook and Telegram events
-- Stores messages in Deno KV (24hr TTL)
-- Real-time delivery via WebSocket + kv.watch() (cross-isolate)
+A Cloudflare Workers service (`ChaosRelayDO`) deployed to `https://chaos-relay.com`:
+- Receives webhook, Telegram, Discord, MCP, and Cloudflare Email Routing (`chaos-relay.email`) events
+- Stores messages in Durable Object SQLite KV (24hr TTL) and inbound email attachments in R2 (`chaos-attachments`)
+- Real-time delivery via Durable Object WebSocket Hibernation API with atomic per-message delivery claims
 - REST API:
   - `POST /auth/register` — register with ECDSA public key, get apiKey + userId
   - `GET /messages?since=timestamp` — poll for new messages (reads from KV)
@@ -530,7 +530,8 @@ chaos/
         relay/          # Message queue, polling endpoint, auth
         registry/       # Skills registry / marketplace API
         webhooks/       # Generic webhook receiver
-      deno.json         # or package.json if Node
+      wrangler.jsonc    # Cloudflare Workers configuration
+      package.json
 
     web/                # Public website
       src/
@@ -556,7 +557,9 @@ chaos/
 
 ### Runtime choices
 
-**Server**: Deno is the preference (familiar, good sandbox infrastructure, built-in TypeScript, easy deployment). But the architecture shouldn't lock us in — use standard HTTP/fetch patterns so it can also run on Node/Cloudflare Workers/Fly.io.
+### Runtime choices
+
+**Server**: Cloudflare Workers + SQLite Durable Objects (`ChaosRelayDO`) + R2 + Email Routing, with standard Web Fetch / Web Crypto / WebSocket APIs throughout so the router can also run in Node Vitest unit tests or containerized Wrangler.
 
 **Extension**: Stays as-is (Vite + @crxjs/vite-plugin).
 
@@ -574,7 +577,7 @@ Phase 0 (before implementing channels):
 Phase 1 (with channels):
 1. Create `packages/server/` with the relay server
 2. Import shared types
-3. Deploy server (Deno Deploy initially)
+3. Deploy server (Cloudflare Workers at `https://chaos-relay.com`)
 4. Extension polls server for messages
 
 Phase 2 (website):
@@ -585,7 +588,7 @@ Phase 2 (website):
 ### Deployment
 
 - **Extension**: Built locally or in CI, distributed via Chrome Web Store (or as .crx/.zip)
-- **Server**: Deployed to Deno Deploy (or any platform supporting Deno/Node). Could also be self-hosted for privacy.
+- **Server**: Deployed to Cloudflare Workers (`https://chaos-relay.com`). Can also be self-hosted on your own Cloudflare account or Docker/Wrangler for privacy.
 - **Web**: Static hosting (GitHub Pages, Netlify, Cloudflare Pages)
 
 Each package deploys independently but shares the same codebase and types.

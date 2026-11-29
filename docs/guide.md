@@ -129,7 +129,7 @@ Channels connect external services to your agents via the relay server.
 ### Relay Server Configuration
 
 1. Go to **Global Settings** > **Relay Server**
-2. Enter the relay server URL (e.g., `https://chaos-relay.deno.dev`)
+2. Enter the relay server URL (e.g., `https://chaos-relay.com`)
 3. Click **Register** to create a session
 4. The extension stores the API key and connects via WebSocket
 

@@ -39,7 +39,7 @@
 - [x] Built-in tool definitions: chat, delegate_task, read_memory, write_memory, list_files, get_status, list_artifacts, read_artifact
 - [x] Resource definitions: agent activity log, CLAUDE.md instructions
 - [x] Prompt templates: chat_with_agent, delegate_to_agent
-- [x] MCP session management in Deno KV (30-min TTL, create/touch/delete)
+- [x] MCP session management in Durable Object SQLite KV (30-min TTL, create/touch/delete)
 - [x] Authentication: reuses existing Bearer token validation
 - [x] Rate limiting: 120 requests/min per user on MCP endpoints
 - [x] Extension-side handler: processes inbound MCP requests, runs agent loop, returns results
@@ -445,7 +445,7 @@ Plus any prompts from the agent's installed skills.
 
 ### Relay Server MCP Endpoint
 
-New routes on the Deno relay server:
+New routes on the Cloudflare Workers relay server:
 
 ```
 POST /mcp/:agentId          — Streamable HTTP MCP endpoint (JSON-RPC requests)

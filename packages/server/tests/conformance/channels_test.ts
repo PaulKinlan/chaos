@@ -1,16 +1,12 @@
 // Conformance tests: Channel CRUD and webhook ingestion
 // Verifies channel creation, listing, update, deletion, webhook POST, and message polling.
 
-import {
-  assertEquals,
-  assertExists,
-  assertNotEquals,
-} from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { expect, test } from "vitest";
 import { authedFetch, getBaseUrl, register } from "./helpers.ts";
 
 const base = getBaseUrl();
 
-Deno.test("Create a webhook channel", async () => {
+test("Create a webhook channel", async () => {
   const creds = await register();
 
   const resp = await authedFetch(
@@ -23,25 +19,20 @@ Deno.test("Create a webhook channel", async () => {
     creds,
   );
 
-  assertEquals(resp.status, 201);
-  const data = await resp.json();
-  assertExists(data.channel, "should return channel object");
-  assertExists(data.channel.id, "channel should have an id");
-  assertEquals(data.channel.type, "webhook");
-  assertEquals(data.channel.enabled, true);
-  assertExists(
-    data.webhookUrl,
-    "should return a webhookUrl for webhook channels",
-  );
-  // webhookUrl should contain the channel id and a token
-  assertEquals(
-    data.webhookUrl.includes(data.channel.id),
-    true,
-    "webhookUrl should contain the channel id",
-  );
+  expect(resp.status).toBe(201);
+  const data = (await resp.json()) as {
+    channel: { id: string; type: string; enabled: boolean };
+    webhookUrl: string;
+  };
+  expect(data.channel).toBeDefined();
+  expect(data.channel.id).toBeDefined();
+  expect(data.channel.type).toBe("webhook");
+  expect(data.channel.enabled).toBe(true);
+  expect(data.webhookUrl).toBeDefined();
+  expect(data.webhookUrl).toContain(data.channel.id);
 });
 
-Deno.test("Create a webhook channel with custom metadata", async () => {
+test("Create a webhook channel with custom metadata", async () => {
   const creds = await register();
 
   const resp = await authedFetch(
@@ -57,29 +48,29 @@ Deno.test("Create a webhook channel with custom metadata", async () => {
     creds,
   );
 
-  assertEquals(resp.status, 201);
-  const data = await resp.json();
-  assertEquals(data.channel.type, "webhook");
-  // Webhook channels always get a webhookSecret even if not provided
-  assertExists(data.channel.metadata.webhookSecret);
+  expect(resp.status).toBe(201);
+  const data = (await resp.json()) as {
+    channel: { type: string; metadata: { webhookSecret?: string } };
+  };
+  expect(data.channel.type).toBe("webhook");
+  expect(data.channel.metadata.webhookSecret).toBeDefined();
 });
 
-Deno.test("List channels returns empty array for new session", async () => {
+test("List channels returns empty array for new session", async () => {
   const creds = await register();
 
   const resp = await authedFetch(`${base}/channels`, { method: "GET" }, creds);
 
-  assertEquals(resp.status, 200);
-  const data = await resp.json();
-  assertExists(data.channels);
-  assertEquals(Array.isArray(data.channels), true);
-  assertEquals(data.channels.length, 0);
+  expect(resp.status).toBe(200);
+  const data = (await resp.json()) as { channels: unknown[] };
+  expect(data.channels).toBeDefined();
+  expect(Array.isArray(data.channels)).toBe(true);
+  expect(data.channels).toHaveLength(0);
 });
 
-Deno.test("List channels returns created channels", async () => {
+test("List channels returns created channels", async () => {
   const creds = await register();
 
-  // Create two channels
   const c1 = await authedFetch(
     `${base}/channels`,
     {
@@ -102,15 +93,14 @@ Deno.test("List channels returns created channels", async () => {
   await c2.body?.cancel();
 
   const resp = await authedFetch(`${base}/channels`, { method: "GET" }, creds);
-  assertEquals(resp.status, 200);
-  const data = await resp.json();
-  assertEquals(data.channels.length, 2);
+  expect(resp.status).toBe(200);
+  const data = (await resp.json()) as { channels: unknown[] };
+  expect(data.channels).toHaveLength(2);
 });
 
-Deno.test("Update channel metadata via PATCH", async () => {
+test("Update channel metadata via PATCH", async () => {
   const creds = await register();
 
-  // Create a channel
   const createResp = await authedFetch(
     `${base}/channels`,
     {
@@ -120,9 +110,8 @@ Deno.test("Update channel metadata via PATCH", async () => {
     },
     creds,
   );
-  const { channel } = await createResp.json();
+  const { channel } = (await createResp.json()) as { channel: { id: string } };
 
-  // PATCH the channel
   const patchResp = await authedFetch(
     `${base}/channels/${channel.id}`,
     {
@@ -136,14 +125,17 @@ Deno.test("Update channel metadata via PATCH", async () => {
     creds,
   );
 
-  assertEquals(patchResp.status, 200);
-  const patchData = await patchResp.json();
-  assertEquals(patchData.ok, true);
-  assertEquals(patchData.channel.name, "My Webhook");
-  assertEquals(patchData.channel.metadata.allowedUsers, ["user1", "user2"]);
+  expect(patchResp.status).toBe(200);
+  const patchData = (await patchResp.json()) as {
+    ok: boolean;
+    channel: { name: string; metadata: { allowedUsers: string[] } };
+  };
+  expect(patchData.ok).toBe(true);
+  expect(patchData.channel.name).toBe("My Webhook");
+  expect(patchData.channel.metadata.allowedUsers).toEqual(["user1", "user2"]);
 });
 
-Deno.test("PATCH non-existent channel returns 404", async () => {
+test("PATCH non-existent channel returns 404", async () => {
   const creds = await register();
 
   const resp = await authedFetch(
@@ -156,14 +148,13 @@ Deno.test("PATCH non-existent channel returns 404", async () => {
     creds,
   );
 
-  assertEquals(resp.status, 404);
+  expect(resp.status).toBe(404);
   await resp.body?.cancel();
 });
 
-Deno.test("Delete a channel", async () => {
+test("Delete a channel", async () => {
   const creds = await register();
 
-  // Create a channel
   const createResp = await authedFetch(
     `${base}/channels`,
     {
@@ -173,30 +164,28 @@ Deno.test("Delete a channel", async () => {
     },
     creds,
   );
-  const { channel } = await createResp.json();
+  const { channel } = (await createResp.json()) as { channel: { id: string } };
 
-  // Delete it
   const deleteResp = await authedFetch(
     `${base}/channels/${channel.id}`,
     { method: "DELETE", body: null },
     creds,
   );
 
-  assertEquals(deleteResp.status, 200);
-  const deleteData = await deleteResp.json();
-  assertEquals(deleteData.ok, true);
+  expect(deleteResp.status).toBe(200);
+  const deleteData = (await deleteResp.json()) as { ok: boolean };
+  expect(deleteData.ok).toBe(true);
 
-  // Verify it's gone
   const listResp = await authedFetch(
     `${base}/channels`,
     { method: "GET" },
     creds,
   );
-  const listData = await listResp.json();
-  assertEquals(listData.channels.length, 0);
+  const listData = (await listResp.json()) as { channels: unknown[] };
+  expect(listData.channels).toHaveLength(0);
 });
 
-Deno.test("Delete non-existent channel returns 404", async () => {
+test("Delete non-existent channel returns 404", async () => {
   const creds = await register();
 
   const resp = await authedFetch(
@@ -205,14 +194,13 @@ Deno.test("Delete non-existent channel returns 404", async () => {
     creds,
   );
 
-  assertEquals(resp.status, 404);
+  expect(resp.status).toBe(404);
   await resp.body?.cancel();
 });
 
-Deno.test("Webhook ingestion stores a message", async () => {
+test("Webhook ingestion stores a message", async () => {
   const creds = await register();
 
-  // Create a webhook channel
   const createResp = await authedFetch(
     `${base}/channels`,
     {
@@ -222,26 +210,27 @@ Deno.test("Webhook ingestion stores a message", async () => {
     },
     creds,
   );
-  const { channel, webhookUrl } = await createResp.json();
-  assertExists(webhookUrl);
+  const { webhookUrl } = (await createResp.json()) as { webhookUrl: string };
+  expect(webhookUrl).toBeDefined();
 
-  // Send a webhook
   const webhookResp = await fetch(webhookUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text: "hello from webhook" }),
   });
 
-  assertEquals(webhookResp.status, 200);
-  const webhookData = await webhookResp.json();
-  assertEquals(webhookData.ok, true);
-  assertExists(webhookData.messageId);
+  expect(webhookResp.status).toBe(200);
+  const webhookData = (await webhookResp.json()) as {
+    ok: boolean;
+    messageId: string;
+  };
+  expect(webhookData.ok).toBe(true);
+  expect(webhookData.messageId).toBeDefined();
 });
 
-Deno.test("Webhook with invalid token is rejected", async () => {
+test("Webhook with invalid token is rejected", async () => {
   const creds = await register();
 
-  // Create a webhook channel
   const createResp = await authedFetch(
     `${base}/channels`,
     {
@@ -251,41 +240,33 @@ Deno.test("Webhook with invalid token is rejected", async () => {
     },
     creds,
   );
-  const { channel } = await createResp.json();
+  const { channel } = (await createResp.json()) as { channel: { id: string } };
 
-  // Send a webhook with a wrong token
-  const resp = await fetch(
-    `${base}/webhook/${channel.id}?token=wrong-token`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "should fail" }),
-    },
-  );
+  const resp = await fetch(`${base}/webhook/${channel.id}?token=wrong-token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "should fail" }),
+  });
 
-  assertEquals(resp.status, 401);
+  expect(resp.status).toBe(401);
   await resp.body?.cancel();
 });
 
-Deno.test("Webhook to unknown channel returns 404", async () => {
-  const resp = await fetch(
-    `${base}/webhook/nonexistent-channel-id?token=abc`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "should fail" }),
-    },
-  );
+test("Webhook to unknown channel returns 404", async () => {
+  const resp = await fetch(`${base}/webhook/nonexistent-channel-id?token=abc`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "should fail" }),
+  });
 
-  assertEquals(resp.status, 404);
+  expect(resp.status).toBe(404);
   await resp.body?.cancel();
 });
 
-Deno.test("Poll messages after webhook returns the message", async () => {
+test("Poll messages after webhook returns the message", async () => {
   const creds = await register();
-  const sinceBeforeCreate = new Date().toISOString();
+  const sinceBeforeCreate = new Date(Date.now() - 1000).toISOString();
 
-  // Create a webhook channel
   const createResp = await authedFetch(
     `${base}/channels`,
     {
@@ -295,9 +276,8 @@ Deno.test("Poll messages after webhook returns the message", async () => {
     },
     creds,
   );
-  const { webhookUrl } = await createResp.json();
+  const { webhookUrl } = (await createResp.json()) as { webhookUrl: string };
 
-  // Send a webhook message
   const whResp = await fetch(webhookUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -305,37 +285,33 @@ Deno.test("Poll messages after webhook returns the message", async () => {
   });
   await whResp.body?.cancel();
 
-  // Poll for messages
   const pollResp = await authedFetch(
     `${base}/messages?since=${sinceBeforeCreate}`,
     { method: "GET" },
     creds,
   );
 
-  assertEquals(pollResp.status, 200);
-  const pollData = await pollResp.json();
-  assertExists(pollData.messages);
-  assertEquals(Array.isArray(pollData.messages), true);
-  assertEquals(
-    pollData.messages.length >= 1,
-    true,
-    "should have at least one message",
-  );
-  assertExists(pollData.since, "should return a since timestamp for next poll");
+  expect(pollResp.status).toBe(200);
+  const pollData = (await pollResp.json()) as {
+    messages: Array<{ content: string; channelType: string; from: string }>;
+    since: string;
+  };
+  expect(pollData.messages).toBeDefined();
+  expect(Array.isArray(pollData.messages)).toBe(true);
+  expect(pollData.messages.length).toBeGreaterThanOrEqual(1);
+  expect(pollData.since).toBeDefined();
 
-  // Verify the message content
-  const msg = pollData.messages.find((m: { content: string }) =>
+  const msg = pollData.messages.find((m) =>
     m.content.includes("poll test message")
   );
-  assertExists(msg, "should find the webhook message in poll results");
-  assertEquals(msg.channelType, "webhook");
-  assertEquals(msg.from, "webhook");
+  expect(msg).toBeDefined();
+  expect(msg!.channelType).toBe("webhook");
+  expect(msg!.from).toBe("webhook");
 });
 
-Deno.test("Poll messages with no since returns all messages", async () => {
+test("Poll messages with no since returns all messages", async () => {
   const creds = await register();
 
-  // Create and send
   const createResp = await authedFetch(
     `${base}/channels`,
     {
@@ -345,7 +321,7 @@ Deno.test("Poll messages with no since returns all messages", async () => {
     },
     creds,
   );
-  const { webhookUrl } = await createResp.json();
+  const { webhookUrl } = (await createResp.json()) as { webhookUrl: string };
 
   const whResp2 = await fetch(webhookUrl, {
     method: "POST",
@@ -354,23 +330,21 @@ Deno.test("Poll messages with no since returns all messages", async () => {
   });
   await whResp2.body?.cancel();
 
-  // Poll without since
   const pollResp = await authedFetch(
     `${base}/messages`,
     { method: "GET" },
     creds,
   );
 
-  assertEquals(pollResp.status, 200);
-  const pollData = await pollResp.json();
-  assertEquals(pollData.messages.length >= 1, true);
+  expect(pollResp.status).toBe(200);
+  const pollData = (await pollResp.json()) as { messages: unknown[] };
+  expect(pollData.messages.length).toBeGreaterThanOrEqual(1);
 });
 
-Deno.test("Channels are isolated between sessions", async () => {
+test("Channels are isolated between sessions", async () => {
   const creds1 = await register();
   const creds2 = await register();
 
-  // Create a channel in session 1
   const createResp = await authedFetch(
     `${base}/channels`,
     {
@@ -382,12 +356,7 @@ Deno.test("Channels are isolated between sessions", async () => {
   );
   await createResp.body?.cancel();
 
-  // Session 2 should see no channels
   const resp = await authedFetch(`${base}/channels`, { method: "GET" }, creds2);
-  const data = await resp.json();
-  assertEquals(
-    data.channels.length,
-    0,
-    "session 2 should not see session 1 channels",
-  );
+  const data = (await resp.json()) as { channels: unknown[] };
+  expect(data.channels).toHaveLength(0);
 });

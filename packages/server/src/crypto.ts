@@ -9,74 +9,100 @@ const DEFAULT_MAX_AGE_MS = 5 * 60 * 1000;
 
 import { isKvAvailable, kvGetServerKeyPair, kvSetServerKeyPair } from "./kv.ts";
 import { logger } from "./logger.ts";
+import { getEnv, getRelayContext } from "./runtime.ts";
 
-// Server keypair — persisted in KV, cached in memory
-let serverKeyPair: { privateKey: CryptoKey; publicKey: CryptoKey } | null =
-  null;
-let serverPublicKeyJwk: JsonWebKey | null = null;
-
-let initPromise: Promise<void> | null = null;
+// Fallback module-level state for standalone tests without RelayContext
+let fallbackServerKeyPair:
+  | { privateKey: CryptoKey; publicKey: CryptoKey }
+  | null = null;
+let fallbackServerPublicKeyJwk: JsonWebKey | null = null;
+let fallbackInitPromise: Promise<void> | null = null;
 
 /**
  * Ensure server keypair is loaded. Lazy — only runs on first call.
  * Safe to call multiple times (deduplicates).
  */
 export async function ensureServerKeyPair(): Promise<void> {
-  if (serverKeyPair) return; // Already loaded
-  if (!initPromise) initPromise = doInitServerKeyPair();
-  return initPromise;
+  const ctx = getRelayContext();
+  if (ctx) {
+    if (ctx.serverKeyPair) return;
+    if (!ctx.keyPairInitPromise) {
+      ctx.keyPairInitPromise = doInitServerKeyPair();
+    }
+    return ctx.keyPairInitPromise;
+  }
+  if (fallbackServerKeyPair) return; // Already loaded
+  if (!fallbackInitPromise) fallbackInitPromise = doInitServerKeyPair();
+  return fallbackInitPromise;
 }
 
 /**
  * Initialize the server keypair. Loads from KV if available, otherwise generates a new one.
  */
 async function doInitServerKeyPair(): Promise<void> {
+  const ctx = getRelayContext();
+  const setKeyPair = (
+    pair: { privateKey: CryptoKey; publicKey: CryptoKey },
+    jwk: JsonWebKey,
+  ) => {
+    if (ctx) {
+      ctx.serverKeyPair = pair;
+      ctx.serverPublicKeyJwk = jwk;
+    } else {
+      fallbackServerKeyPair = pair;
+      fallbackServerPublicKeyJwk = jwk;
+    }
+  };
+
   // Try to load from KV first
   if (isKvAvailable()) {
     const stored = await kvGetServerKeyPair();
     if (stored) {
       logger.info("crypto", "Loaded server keypair from KV");
-      serverKeyPair = {
-        privateKey: await crypto.subtle.importKey(
-          "jwk",
-          stored.privateKey,
-          ALGORITHM,
-          true,
-          ["sign"],
-        ),
-        publicKey: await crypto.subtle.importKey(
-          "jwk",
-          stored.publicKey,
-          ALGORITHM,
-          true,
-          ["verify"],
-        ),
-      };
-      serverPublicKeyJwk = stored.publicKey;
+      setKeyPair(
+        {
+          privateKey: await crypto.subtle.importKey(
+            "jwk",
+            stored.privateKey,
+            ALGORITHM,
+            true,
+            ["sign"],
+          ),
+          publicKey: await crypto.subtle.importKey(
+            "jwk",
+            stored.publicKey,
+            ALGORITHM,
+            true,
+            ["verify"],
+          ),
+        },
+        stored.publicKey,
+      );
       return;
     }
   }
 
   // Generate a new keypair
-  serverKeyPair = await crypto.subtle.generateKey(
+  const generated = (await crypto.subtle.generateKey(
     ALGORITHM,
     true, // extractable for JWK export
     ["sign", "verify"],
-  );
-  serverPublicKeyJwk = await crypto.subtle.exportKey(
+  )) as CryptoKeyPair;
+  const publicJwk = (await crypto.subtle.exportKey(
     "jwk",
-    serverKeyPair.publicKey,
-  );
+    generated.publicKey,
+  )) as JsonWebKey;
+  setKeyPair(generated, publicJwk);
 
   // Persist to KV
   if (isKvAvailable()) {
-    const privateKeyJwk = await crypto.subtle.exportKey(
+    const privateKeyJwk = (await crypto.subtle.exportKey(
       "jwk",
-      serverKeyPair.privateKey,
-    );
+      generated.privateKey,
+    )) as JsonWebKey;
     await kvSetServerKeyPair({
       privateKey: privateKeyJwk,
-      publicKey: serverPublicKeyJwk!,
+      publicKey: publicJwk,
     });
     logger.info("crypto", "Generated and persisted new server keypair to KV");
   } else {
@@ -90,7 +116,8 @@ async function doInitServerKeyPair(): Promise<void> {
  */
 export async function getServerPublicKey(): Promise<JsonWebKey | null> {
   await ensureServerKeyPair();
-  return serverPublicKeyJwk;
+  const ctx = getRelayContext();
+  return ctx ? ctx.serverPublicKeyJwk : fallbackServerPublicKeyJwk;
 }
 
 /**
@@ -148,32 +175,44 @@ export function isTimestampFresh(
  * Nonces expire after the same window as timestamp freshness (5 minutes).
  */
 export class NonceTracker {
-  private seen: Map<string, number> = new Map(); // nonce -> timestamp (ms)
+  private seen: Map<string, number>; // nonce -> timestamp (ms)
   private maxAgeMs: number;
   private cleanupInterval: ReturnType<typeof setInterval> | null = null;
+  private lastCleanup = Date.now();
 
-  constructor(maxAgeMs: number = DEFAULT_MAX_AGE_MS) {
+  constructor(
+    maxAgeMs: number = DEFAULT_MAX_AGE_MS,
+    options?: { seen?: Map<string, number>; autoCleanup?: boolean },
+  ) {
     this.maxAgeMs = maxAgeMs;
-    // Clean up expired nonces every minute
-    this.cleanupInterval = setInterval(() => this.cleanup(), 60_000);
+    this.seen = options?.seen ?? new Map();
+    if (options?.autoCleanup) {
+      // Optional periodic cleanup for long-lived non-DO callers
+      this.cleanupInterval = setInterval(() => this.cleanup(), 60_000);
+    }
   }
 
   /**
    * Check if a nonce is new (not seen before). Returns true if the nonce is fresh.
    */
   check(nonce: string): boolean {
+    const now = Date.now();
+    if (now - this.lastCleanup >= 60_000 || this.seen.size > 5000) {
+      this.cleanup(now);
+    }
     if (this.seen.has(nonce)) {
       return false; // replay detected
     }
-    this.seen.set(nonce, Date.now());
+    this.seen.set(nonce, now);
     return true;
   }
 
   /**
    * Remove expired nonces from the tracking set
    */
-  cleanup(): void {
-    const cutoff = Date.now() - this.maxAgeMs;
+  cleanup(now = Date.now()): void {
+    this.lastCleanup = now;
+    const cutoff = now - this.maxAgeMs;
     for (const [nonce, timestamp] of this.seen) {
       if (timestamp < cutoff) {
         this.seen.delete(nonce);
@@ -230,15 +269,24 @@ function base64ToBuffer(base64: string): ArrayBuffer {
 // Encrypt sensitive data (bot tokens) at rest using AES-GCM
 // The encryption key is derived from CHAOS_ENCRYPTION_KEY env var or a generated one
 
-let encryptionKey: CryptoKey | null = null;
+let fallbackEncryptionKey: CryptoKey | null = null;
+let fallbackEncryptionKeySource: string | undefined;
 
 async function getEncryptionKey(): Promise<CryptoKey> {
-  if (encryptionKey) return encryptionKey;
+  const ctx = getRelayContext();
+  const envKey = getEnv("CHAOS_ENCRYPTION_KEY");
 
-  const envKey = (typeof Deno !== "undefined")
-    ? Deno.env.get("CHAOS_ENCRYPTION_KEY")
-    : undefined;
+  if (ctx) {
+    if (ctx.encryptionKey && ctx.encryptionKeySource === envKey) {
+      return ctx.encryptionKey;
+    }
+  } else if (
+    fallbackEncryptionKey && fallbackEncryptionKeySource === envKey
+  ) {
+    return fallbackEncryptionKey;
+  }
 
+  let derived: CryptoKey;
   if (envKey) {
     // Derive key from env var using PBKDF2
     const keyMaterial = await crypto.subtle.importKey(
@@ -248,7 +296,7 @@ async function getEncryptionKey(): Promise<CryptoKey> {
       false,
       ["deriveKey"],
     );
-    encryptionKey = await crypto.subtle.deriveKey(
+    derived = await crypto.subtle.deriveKey(
       {
         name: "PBKDF2",
         salt: new TextEncoder().encode("chaos-relay-salt"),
@@ -262,14 +310,22 @@ async function getEncryptionKey(): Promise<CryptoKey> {
     );
   } else {
     // Generate a random key (will be lost on restart — for dev only)
-    encryptionKey = await crypto.subtle.generateKey(
+    derived = (await crypto.subtle.generateKey(
       { name: "AES-GCM", length: 256 },
       false,
       ["encrypt", "decrypt"],
-    );
+    )) as CryptoKey;
   }
 
-  return encryptionKey;
+  if (ctx) {
+    ctx.encryptionKey = derived;
+    ctx.encryptionKeySource = envKey;
+  } else {
+    fallbackEncryptionKey = derived;
+    fallbackEncryptionKeySource = envKey;
+  }
+
+  return derived;
 }
 
 /** Encrypt a string (e.g. a bot token). Returns base64-encoded iv:ciphertext. */

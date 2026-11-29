@@ -1,0 +1,49 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "chaos-relay",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "routes": [
+    { "pattern": "chaos-relay.com", "custom_domain": true },
+    { "pattern": "*.chaos-relay.com/*", "zone_name": "chaos-relay.com" }
+  ],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true
+    }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CHAOS_RELAY",
+        "class_name": "ChaosRelayDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ChaosRelayDO"]
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "CHAOS_ATTACHMENTS",
+      "bucket_name": "chaos-attachments"
+    }
+  ],
+  "vars": {
+    "CHAOS_EMAIL_DOMAIN": "chaos-relay.email"
+  },
+  // Cloudflare Email Sending binding (chaos-relay.email)
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ]
+}

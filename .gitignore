@@ -3,3 +3,8 @@ dist/
 *.log
 .vite/
 .chaos/
+.wrangler/
+.dev.vars
+.env
+.env.*
+*.local

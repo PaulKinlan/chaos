@@ -1,6 +1,7 @@
 import type { UserSession } from "./auth.ts";
 import { decryptToken } from "./crypto.ts";
 import { logger } from "./logger.ts";
+import { getEnv, getRelayContext } from "./runtime.ts";
 import type { InboundAttachment, InboundAttachmentRef } from "./store.ts";
 
 export const MAX_INBOUND_ATTACHMENTS = 3;
@@ -178,7 +179,7 @@ async function getResendAttachmentMetadata(
   attachmentId: string,
   fetchImpl: typeof fetch,
 ): Promise<ResendAttachmentMetadata> {
-  const apiKey = Deno.env.get("RESEND_API_KEY");
+  const apiKey = getEnv("RESEND_API_KEY");
   if (!apiKey) throw new Error("Resend credentials unavailable");
   const response = await fetchImpl(
     `${RESEND_API_BASE}/emails/receiving/${
@@ -222,6 +223,24 @@ async function downloadResend(
   return readBoundedResponse(response);
 }
 
+async function downloadR2Attachment(
+  ref: Extract<InboundAttachmentRef, { provider: "r2" }>,
+): Promise<Uint8Array> {
+  const bucket = getRelayContext()?.env.CHAOS_ATTACHMENTS;
+  if (!bucket) {
+    throw new Error("Attachment storage bucket unavailable");
+  }
+  const obj = await bucket.get(ref.r2Key);
+  if (!obj) {
+    throw new Error("Attachment object not found");
+  }
+  const buf = await obj.arrayBuffer();
+  if (buf.byteLength > MAX_INBOUND_ATTACHMENT_BYTES) {
+    throw new Error("Email attachment exceeds size limit");
+  }
+  return new Uint8Array(buf);
+}
+
 export async function downloadInboundAttachment(
   session: UserSession,
   ref: InboundAttachmentRef,
@@ -229,6 +248,8 @@ export async function downloadInboundAttachment(
 ): Promise<Response> {
   const bytes = ref.provider === "telegram"
     ? await downloadTelegram(session, ref, fetchImpl)
+    : ref.provider === "r2"
+    ? await downloadR2Attachment(ref)
     : await downloadResend(ref, fetchImpl);
   if (ref.attachment.size && bytes.byteLength !== ref.attachment.size) {
     logger.warn(
@@ -243,7 +264,7 @@ export async function downloadInboundAttachment(
   }
   const filename = sanitizeInboundFilename(ref.attachment.filename);
   const headerFilename = filename.replace(/[^\x20-\x7e"\\]/g, "_");
-  return new Response(new Blob([bytes as BlobPart]), {
+  return new Response(new Blob([new Uint8Array(bytes)]), {
     headers: {
       "Content-Type": sanitizeMimeType(ref.attachment.mimeType),
       "Content-Length": String(bytes.byteLength),
@@ -286,7 +307,7 @@ export async function listResendAttachments(
   emailId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ResendAttachmentMetadata[]> {
-  const apiKey = Deno.env.get("RESEND_API_KEY");
+  const apiKey = getEnv("RESEND_API_KEY");
   if (!apiKey) return [];
   try {
     const response = await fetchImpl(

@@ -5,7 +5,7 @@ This document is a human-readable reference for the CHAOS relay server API. For 
 ## Base URL
 
 - **Local development**: `http://localhost:8787`
-- **Production (Deno Deploy)**: `https://chaos-relay.deno.dev`
+- **Production (Cloudflare Workers)**: `https://chaos-relay.com`
 
 ## Authentication
 
@@ -92,7 +92,7 @@ Health check. No authentication required.
 |-------|------|-------------|
 | `status` | string | Always `"ok"` |
 | `version` | string | Server version |
-| `kv` | boolean | Whether Deno KV is available |
+| `kv` | boolean | Whether Durable Object SQLite KV storage is available |
 | `websockets` | integer | Active WebSocket connections |
 | `uptime` | integer | Seconds since server start |
 
@@ -475,7 +475,7 @@ Upgrades to a WebSocket connection for real-time message delivery.
 | `reply` | `{ type: "reply", channelId, content, channelType?, replyTo?, metadata? }` | Send a reply |
 | `ping` | `{ type: "ping" }` | Keepalive ping |
 
-On Deno Deploy, the server uses `kv.watch()` to push new messages in real time across isolates.
+On Cloudflare Workers, `ChaosRelayDO` uses the WebSocket Hibernation API to push new messages in real time and handle `{"type":"ping"}` keepalives at the edge.
 
 ---
 

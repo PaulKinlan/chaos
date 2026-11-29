@@ -1,7 +1,9 @@
-# Run the CHAOS relay on any Docker host with persistent Deno KV.
+# Run the CHAOS relay in a container using Wrangler/workerd with persistent
+# Durable Object SQLite + R2 state on a mounted volume.
 #   docker compose -f packages/server/docker-compose.yml up -d
 # Put a TLS-terminating reverse proxy (e.g. Caddy) in front for the public
 # HTTPS URL that Telegram/Discord webhooks require.
+# For production, deploying directly to Cloudflare Workers is recommended.
 services:
   relay:
     build:
@@ -11,15 +13,12 @@ services:
     ports:
       - "8787:8787"
     volumes:
-      - chaos-kv:/data
+      - chaos-state:/data
     environment:
-      CHAOS_KV_PATH: /data/kv.sqlite
-      # CHAOS_ADMIN_KEY: "change-me"            # operator dashboard at /admin
-      # CHAOS_ENCRYPTION_KEY: "fixed-key-here"  # set explicitly if you run >1 instance
-      # CHAOS_EMAIL_DOMAIN: "relay.example.com" # only for email channels
-      # RESEND_API_KEY: ""                       # only for email channels
+      # Pass Worker bindings/secrets via .dev.vars mounted into /app/packages/server/.dev.vars
+      # or Wrangler --var overrides (CHAOS_ADMIN_KEY, CHAOS_ENCRYPTION_KEY, CHAOS_EMAIL_DOMAIN).
       LOG_FORMAT: "json"
     restart: unless-stopped
 
 volumes:
-  chaos-kv:
+  chaos-state:

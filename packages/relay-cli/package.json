@@ -1,7 +1,7 @@
 {
   "name": "chaos-relay-server",
   "version": "0.1.166",
-  "description": "Thin npx launcher for the CHAOS relay server. Runs the Deno server from JSR — no build step, just `npx chaos-relay-server`.",
+  "description": "Thin npx launcher for the CHAOS Cloudflare Workers relay server via Wrangler.",
   "type": "module",
   "bin": {
     "chaos-relay-server": "bin.mjs"
@@ -11,12 +11,13 @@
     "README.md"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "keywords": [
     "chaos",
     "relay",
-    "deno",
+    "cloudflare-workers",
+    "wrangler",
     "telegram",
     "discord",
     "webhook"

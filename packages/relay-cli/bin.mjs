@@ -1,31 +1,37 @@
 #!/usr/bin/env node
-// Thin launcher: run the CHAOS relay server (a Deno app published to JSR) via
-// `npx chaos-relay-server`. Requires Deno on PATH; all args and env are passed
-// through. The JSR version is pinned to this package's version so the two stay
-// in lockstep.
+// Thin launcher for running the CHAOS Cloudflare Workers relay locally via
+// Wrangler (`npx chaos-relay-server`). Forwards all extra arguments to
+// `wrangler dev` (or runs `wrangler deploy` when invoked with `deploy`).
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const pkg = JSON.parse(
-  readFileSync(new URL("./package.json", import.meta.url), "utf8"),
-);
-const jsrSpec = `jsr:@paulkinlan/chaos-relay@${pkg.version}`;
+const here = fileURLToPath(new URL(".", import.meta.url));
+const serverDir = resolve(here, "../server");
+const wranglerConfig = resolve(serverDir, "wrangler.jsonc");
 
-const res = spawnSync(
-  "deno",
-  ["run", "-A", "--unstable-kv", jsrSpec, ...process.argv.slice(2)],
-  { stdio: "inherit" },
-);
+const rawArgs = process.argv.slice(2);
+const subcommand = rawArgs[0] === "deploy" ? "deploy" : "dev";
+const passthrough = rawArgs[0] === "deploy" || rawArgs[0] === "dev"
+  ? rawArgs.slice(1)
+  : rawArgs;
+
+const wranglerArgs = ["wrangler", subcommand];
+if (existsSync(wranglerConfig)) {
+  wranglerArgs.push("--config", wranglerConfig);
+}
+wranglerArgs.push(...passthrough);
+
+const res = spawnSync("npx", wranglerArgs, {
+  stdio: "inherit",
+  cwd: existsSync(serverDir) ? serverDir : process.cwd(),
+});
 
 if (res.error) {
-  const enoent = /** @type {NodeJS.ErrnoException} */ (res.error).code ===
-    "ENOENT";
   console.error(
-    enoent
-      ? "chaos-relay-server needs Deno on your PATH. Install it: https://deno.com/\n" +
-        "  curl -fsSL https://deno.land/install.sh | sh"
-      : `Failed to launch the relay: ${res.error.message}`,
+    `Failed to launch CHAOS relay via Wrangler: ${res.error.message}\n` +
+      "Ensure Node.js 22+ and Wrangler are installed: npm install -D wrangler",
   );
   process.exit(1);
 }

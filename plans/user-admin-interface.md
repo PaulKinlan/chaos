@@ -49,10 +49,10 @@ existing keypair, exposing CRUD over their own channels and hooks only.
 
 ## Constraints
 - Per-user isolation: a session can only see/mutate its own `userId`'s data.
-- Data stays in Deno KV (project constraint).
+- Data stays in Durable Object SQLite KV (project constraint).
 - Reuse the existing signing/verification; do not invent a second auth system.
-- Follow repo standards: `deno fmt` + `deno check`, comprehensive logging, SVG
-  icons (not emoji), no in-memory stores.
+- Follow repo standards: `npm run typecheck` + `npm test`, comprehensive logging, SVG
+  icons (not emoji), no in-memory-only stores.
 
 ## Open questions (need Paul)
 - Auth UX: key-paste-and-sign in the browser, or a CLI-minted device-link token?
@@ -70,7 +70,7 @@ component/design-system direction in `reactive-ui.md`.
 ## Decisions (2026-07-06, Paul)
 - **No account management at all.** Auth is the CLI mints a short-lived
   **device-link token**, redeemed in the browser (chosen over browser key-paste).
-- **Served by the relay at `/app`**, because that is where the Deno KV lives. The
+- **Served by the relay at `/app`**, because that is where the Durable Object SQLite KV lives. The
   app and relay may be separate instances **sharing the same KV** (same store +
   same `CHAOS_ENCRYPTION_KEY`), so an `/app`-only deployment can talk to the same
   data as the relay.

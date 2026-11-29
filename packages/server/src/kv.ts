@@ -1,43 +1,27 @@
-// Deno KV persistence layer for the relay server
-// Provides typed helpers for session CRUD and server keypair storage
-// Opens KV lazily on first use — never fails at startup
+// KV persistence layer for the relay server.
+// Uses the active RelayContext's KvAdapter (Durable Object SQLite on
+// Cloudflare Workers).
 //
 // Every KV operation is instrumented (instrumentKv): timed, slow ops warned,
-// errors logged with context, and bounded by a hard timeout so a wedged KV
-// Connect surfaces as a fast, logged failure instead of a silent hang (which is
-// exactly the failure mode that took the relay down — register stalled forever
-// on a KV write while the only error signal lived in Deno's infra logs, not
-// ours). Rolling counters + last error are exposed via kvStats() so /health can
-// show KV health at a glance, and kvHealthCheck() does a live round-trip on
-// demand (GET /health?deep=1).
+// errors logged with context, and bounded by a hard timeout. Rolling counters +
+// last error are exposed via kvStats() so /health can show storage health at a
+// glance, and kvHealthCheck() does a live round-trip on demand (GET /health?deep=1).
 
-import type { ChannelConfig } from "@chaos/shared";
 import type { UserSession } from "./auth.ts";
+import type { KvAdapter } from "./kv-adapter.ts";
 import { logger } from "./logger.ts";
+import { getEnv, getRelayContext, type KvStatsState } from "./runtime.ts";
 
-let kv: Deno.Kv | null = null;
-// Timestamp (ms) of the last failed openKv(), or 0 if none. We do NOT latch the
-// failure permanently: an isolate that happened to call openKv() while the KV
-// database was detached/unavailable would otherwise stay KV-less forever (until
-// recycled). Instead we back off for KV_OPEN_RETRY_MS and retry, so the isolate
-// self-heals once the database is reattached.
-let lastOpenFailMs = 0;
+const fallbackStats: KvStatsState = {
+  ops: 0,
+  errors: 0,
+  timeouts: 0,
+  lastError: null,
+};
 
-// ── Instrumentation ──
-
-// A KV op that takes longer than this is almost certainly a stalled KV Connect;
-// fail fast and visibly instead of hanging the request. Tunable via env.
-const KV_TIMEOUT_MS = Number(Deno.env.get("KV_TIMEOUT_MS") || "5000");
-const KV_SLOW_MS = Number(Deno.env.get("KV_SLOW_MS") || "1000");
-// How long to back off before retrying Deno.openKv() after a failure.
-const KV_OPEN_RETRY_MS = Number(Deno.env.get("KV_OPEN_RETRY_MS") || "10000");
-
-let opsTotal = 0;
-let errorsTotal = 0;
-let timeoutsTotal = 0;
-let lastError:
-  | { op: string; error: string; ms: number; at: string }
-  | null = null;
+function getStatsState(): KvStatsState {
+  return getRelayContext()?.kvStats ?? fallbackStats;
+}
 
 export class KvTimeoutError extends Error {
   constructor(op: string, ms: number) {
@@ -53,25 +37,28 @@ export function kvStats(): {
   timeouts: number;
   lastError: { op: string; error: string; ms: number; at: string } | null;
 } {
+  const s = getStatsState();
   return {
-    ops: opsTotal,
-    errors: errorsTotal,
-    timeouts: timeoutsTotal,
-    lastError,
+    ops: s.ops,
+    errors: s.errors,
+    timeouts: s.timeouts,
+    lastError: s.lastError,
   };
 }
 
 /**
  * Run a single KV operation with timing, slow-op warnings, error logging, and a
- * hard timeout. On timeout or error it records the failure (counters + last
- * error for /health), logs with context, and rethrows — so the caller fails
- * fast and visibly instead of hanging on a stalled KV Connect.
+ * hard timeout.
  */
 export async function instrumentKv<T>(
   op: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  opsTotal++;
+  const stats = getStatsState();
+  const timeoutMs = Number(getEnv("KV_TIMEOUT_MS") || "5000");
+  const slowMs = Number(getEnv("KV_SLOW_MS") || "1000");
+
+  stats.ops++;
   const t = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -79,21 +66,26 @@ export async function instrumentKv<T>(
       fn(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
-          () => reject(new KvTimeoutError(op, KV_TIMEOUT_MS)),
-          KV_TIMEOUT_MS,
+          () => reject(new KvTimeoutError(op, timeoutMs)),
+          timeoutMs,
         );
       }),
     ]);
     const ms = Math.round(performance.now() - t);
-    if (ms >= KV_SLOW_MS) {
+    if (ms >= slowMs) {
       logger.warn("kv", "Slow KV op", { op, ms });
     }
     return result;
   } catch (err) {
     const ms = Math.round(performance.now() - t);
-    errorsTotal++;
-    if (err instanceof KvTimeoutError) timeoutsTotal++;
-    lastError = { op, error: String(err), ms, at: new Date().toISOString() };
+    stats.errors++;
+    if (err instanceof KvTimeoutError) stats.timeouts++;
+    stats.lastError = {
+      op,
+      error: String(err),
+      ms,
+      at: new Date().toISOString(),
+    };
     logger.error("kv", "KV op failed", { op, ms, error: String(err) });
     throw err;
   } finally {
@@ -102,69 +94,33 @@ export async function instrumentKv<T>(
 }
 
 /**
- * Get the KV instance, opening it lazily on first call.
- * Returns null if KV is not available (e.g., tests, or after a failure).
+ * Get the KV instance from the active RelayContext.
+ * Returns null if no KV store is attached (e.g. standalone unit tests).
  */
-export async function getKvAsync(): Promise<Deno.Kv | null> {
-  if (kv) return kv;
-  // Back off briefly after a failed open so we don't hammer a down KV — but do
-  // NOT latch the failure: retry after the cooldown so the isolate self-heals
-  // once the database is reattached/recovered.
-  if (lastOpenFailMs && Date.now() - lastOpenFailMs < KV_OPEN_RETRY_MS) {
-    return null;
-  }
-
-  try {
-    const t = performance.now();
-    // On Deno Deploy, KV is managed and CHAOS_KV_PATH is unset, so openKv() with
-    // no argument uses the hosted store. When self-hosting, set CHAOS_KV_PATH to
-    // a file on a persistent volume (e.g. /data/kv.sqlite) so the local SQLite KV
-    // survives restarts; the process then also needs --allow-write to that path.
-    const kvPath = Deno.env.get("CHAOS_KV_PATH") || undefined;
-    kv = await Deno.openKv(kvPath);
-    lastOpenFailMs = 0;
-    logger.info("kv", "Deno KV store opened", {
-      ms: Math.round(performance.now() - t),
-      path: kvPath ?? "(managed/default)",
-    });
-    return kv;
-  } catch (err) {
-    lastOpenFailMs = Date.now();
-    logger.warn("kv", "Deno KV not available, will retry after cooldown", {
-      error: String(err),
-      retryMs: KV_OPEN_RETRY_MS,
-    });
-    return null;
-  }
+export async function getKvAsync(): Promise<KvAdapter | null> {
+  const ctx = getRelayContext();
+  return ctx ? ctx.getKvAsync() : null;
 }
 
 /**
- * Initialize KV eagerly. Used at startup to warm caches.
- * Non-fatal — server continues without KV if it fails.
- */
-export async function initKv(): Promise<void> {
-  await getKvAsync();
-}
-
-/**
- * Check if KV is available (synchronous — only true after successful open)
+ * Check if KV is available synchronously.
  */
 export function isKvAvailable(): boolean {
-  return kv !== null;
+  const ctx = getRelayContext();
+  return ctx ? ctx.isKvAvailable() : false;
 }
 
 /**
- * Get the KV instance synchronously (returns null if not opened yet).
+ * Get the KV instance synchronously (returns null if unavailable).
  * Prefer getKvAsync() for new code.
  */
-export function getKv(): Deno.Kv | null {
-  return kv;
+export function getKv(): KvAdapter | null {
+  const ctx = getRelayContext();
+  return ctx ? ctx.getKv() : null;
 }
 
 /**
- * Live KV round-trip (write + read back), bounded by the op timeout. Use for an
- * on-demand health probe — unlike isKvAvailable() (which only reports whether
- * the store opened once at boot), this proves writes actually work right now.
+ * Live KV round-trip (write + read back), bounded by the op timeout.
  */
 export async function kvHealthCheck(): Promise<
   { ok: boolean; ms: number; error?: string }
@@ -326,14 +282,4 @@ export async function kvSetServerKeyPair(
     "setServerKeyPair",
     () => store.set(["server", "keypair"], keypair),
   );
-}
-
-/**
- * Close the KV store (for graceful shutdown)
- */
-export function closeKv(): void {
-  if (kv) {
-    kv.close();
-    kv = null;
-  }
 }

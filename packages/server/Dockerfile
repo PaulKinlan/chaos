@@ -1,32 +1,32 @@
-# CHAOS relay server — container image for long-lived hosts (VPS, Cloud Run, etc.)
-# where WebSocket connections persist (unlike serverless isolates).
+# CHAOS relay server — optional container image running the Cloudflare Workers
+# bundle locally under workerd (via Wrangler) with persistent SQLite + R2 state.
 #
-# Build from the REPO ROOT (the server imports ../shared):
+# For production, deploy directly to Cloudflare Workers (`npm run deploy` in
+# packages/server) for global edge WebSocket Hibernation, Durable Object SQLite,
+# R2 attachments, and Cloudflare Email Routing / Sending.
+#
+# Build from the REPO ROOT:
 #   docker build -f packages/server/Dockerfile -t chaos-relay .
-# Run with a persistent volume so the Deno KV SQLite file survives restarts:
-#   docker run -p 8787:8787 -v chaos-kv:/data chaos-relay
-#
-# Pin the base image to a specific Deno version in production instead of :latest.
-FROM denoland/deno:latest
+# Run with a persistent volume so Durable Object SQLite + R2 state survive restarts:
+#   docker run -p 8787:8787 -v chaos-state:/data chaos-relay
+FROM node:22-slim
 
 WORKDIR /app
 
-# Copy the shared types the server import-maps to, then the server itself.
-COPY packages/shared /app/packages/shared
-COPY packages/server /app/packages/server
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json ./packages/shared/
+COPY packages/server/package.json ./packages/server/
+
+RUN npm ci --workspace=@chaos/shared --workspace=@chaos/server --include-workspace-root=false
+
+COPY packages/shared ./packages/shared
+COPY packages/server ./packages/server
 
 WORKDIR /app/packages/server
 
-# Warm the module cache at build time so startup is fast.
-RUN deno cache src/main.ts
-
-# Persist Deno KV to a mounted volume. On Deno Deploy this var is unset and the
-# managed KV is used instead; here we point it at /data (see VOLUME below).
-ENV CHAOS_KV_PATH=/data/kv.sqlite
 RUN mkdir -p /data
 VOLUME ["/data"]
 
 EXPOSE 8787
 
-# `deno task start` already carries the right flags (net/read/write/env/unstable-kv).
-CMD ["deno", "task", "start"]
+CMD ["npx", "wrangler", "dev", "--ip", "0.0.0.0", "--port", "8787", "--persist-to", "/data"]

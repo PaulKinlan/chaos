@@ -4,8 +4,7 @@ Thanks for your interest in contributing to CHAOS - Chrome Agent OS.
 
 ## Prerequisites
 
-- **Node.js 20+**
-- **Deno 2.x** (for the server package)
+- **Node.js 22+** (covers the extension, SDK, TUI, and Cloudflare Workers relay server via Wrangler)
 - **Chrome** (for loading the extension)
 
 ## Setup
@@ -35,8 +34,11 @@ This is an npm workspaces monorepo:
 chaos/
   packages/
     extension/   - Chrome extension (Vite + TypeScript)
-    server/      - Relay server (Deno)
+    server/      - Relay server (Cloudflare Workers + Durable Objects)
     shared/      - Shared types used by extension and server
+    sdk/         - Standalone CHAOS agent SDK
+    relay-cli/   - Thin npx launcher for the relay server (Wrangler)
+    tui/         - Terminal UI client (Ink + React)
     web/         - Web frontend
   docs/          - Documentation (architecture.md, prd.md)
   plans/         - Implementation plans
@@ -62,10 +64,12 @@ npm run build
 npx vitest run src/__tests__/e2e/
 ```
 
-Server tests (Deno):
+Server tests (Cloudflare Workers + Vitest):
 ```bash
 cd packages/server
-deno task test
+npm run typecheck
+npm test                          # Unit tests + workerd Durable Object tests
+RELAY_URL=http://localhost:8787 npm run test:conformance
 ```
 
 ## Building

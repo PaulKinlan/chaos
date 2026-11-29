@@ -4,7 +4,7 @@ CHAOS agents can be accessed from any MCP-compatible client through the relay se
 
 ## Prerequisites
 
-1. A running CHAOS relay server (self-hosted or the default at `https://chaos-relay.deno.dev`)
+1. A running CHAOS relay server (self-hosted or the default at `https://chaos-relay.com`)
 2. Your CHAOS API key (from the Chrome extension's Settings > Relay Server section)
 3. At least one agent configured in the Chrome extension
 4. The Chrome extension must be running and connected to the relay

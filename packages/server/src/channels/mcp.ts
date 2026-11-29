@@ -15,6 +15,7 @@ import { logger } from "../logger.ts";
 import { getKv, isKvAvailable } from "../kv.ts";
 import { getConnectionCount, pushToUser } from "../ws.ts";
 import type { UserSession } from "../auth.ts";
+import { getRelayContext } from "../runtime.ts";
 
 // ── Types ──
 
@@ -56,20 +57,27 @@ const MCP_KV_PREFIX = "mcp_sessions";
 
 // ── Pending Request Tracking ──
 // correlationId -> { resolve, reject, timer }
-const pendingRequests: Map<string, {
+const fallbackPendingRequests: Map<string, {
   resolve: (result: JsonRpcResponse) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }> = new Map();
 
+function getPendingRequests() {
+  return (getRelayContext()
+    ?.pendingMcpRequests as typeof fallbackPendingRequests) ??
+    fallbackPendingRequests;
+}
+
 /**
  * Handle an MCP response coming back from the extension via WebSocket.
- * Called by the WebSocket message handler in main.ts.
+ * Called by the WebSocket message handler in main.ts / do.ts.
  */
 export function handleMcpResponse(
   correlationId: string,
   response: JsonRpcResponse,
 ): void {
+  const pendingRequests = getPendingRequests();
   const pending = pendingRequests.get(correlationId);
   if (!pending) {
     logger.warn("mcp", "Received response for unknown correlation ID", {
@@ -104,6 +112,7 @@ async function forwardToExtension(
   }
 
   const correlationId = crypto.randomUUID();
+  const pendingRequests = getPendingRequests();
 
   // Create a promise that resolves when the extension responds
   const responsePromise = new Promise<JsonRpcResponse>((resolve, reject) => {

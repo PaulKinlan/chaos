@@ -166,8 +166,8 @@ A stolen API key could let an attacker poll another user's messages or send repl
 
 ## Self-Hosting
 For privacy-sensitive users, the relay server can be self-hosted:
-- The server is a standalone Deno application with no external dependencies beyond the channel APIs
-- Deploy on any infrastructure: VPS, home server, Cloudflare Workers, or any Deno-compatible platform
+- The server is a standalone Cloudflare Workers application (Durable Objects + SQLite + R2) with minimal external dependencies beyond channel APIs
+- Deploy on your own Cloudflare account or run locally/containerized via Wrangler (`workerd`)
 - Point the extension to the custom relay server URL in settings
 - All message data stays on infrastructure the user controls
 

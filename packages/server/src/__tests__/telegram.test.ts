@@ -1,534 +1,364 @@
-// Telegram channel integration tests
-// Run with: deno test --allow-net --allow-read --allow-env
+// Telegram channel integration tests (in-process with mocked outbound Telegram API)
+// Run with: npm run test:unit
 
-import {
-  assertEquals,
-  assertExists,
-} from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { createTestRelay } from "./test-helpers.ts";
 
-const BASE = "http://localhost:8787";
+describe("telegram channel tests", () => {
+  const relay = createTestRelay();
+  let apiKey = "";
+  let channelId = "";
+  const webhookSecret = "test-secret-123";
+  let restoreFetch: (() => void) | undefined;
 
-// Helper to make authenticated requests
-async function authFetch(
-  apiKey: string,
-  path: string,
-  options: RequestInit = {},
-): Promise<Response> {
-  return fetch(`${BASE}${path}`, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${apiKey}`,
-      ...(options.headers || {}),
-    },
+  beforeAll(async () => {
+    // Intercept outbound Telegram Bot API calls (sendMessage, etc.)
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("api.telegram.org")) {
+        return Response.json({ ok: true, result: { message_id: 42 } });
+      }
+      return Response.json({ ok: false }, { status: 404 });
+    });
+    restoreFetch = () => spy.mockRestore();
+
+    const regResp = await relay.request("/auth/register", { method: "POST" });
+    const data = (await regResp.json()) as { apiKey: string };
+    apiKey = data.apiKey;
   });
-}
 
-// Mock Telegram API server
-let mockTelegramServer: Deno.HttpServer | undefined;
-let telegramRequests: { method: string; body: unknown }[] = [];
+  afterAll(async () => {
+    await relay.flushBackground();
+    restoreFetch?.();
+  });
 
-function startMockTelegram(port: number): void {
-  telegramRequests = [];
-  mockTelegramServer = Deno.serve(
-    { port, onListen: () => {} },
-    async (req: Request) => {
-      const url = new URL(req.url);
-      const path = url.pathname;
+  test("POST /channels/telegram/register without botToken returns 400", async () => {
+    const resp = await relay.authRequest(apiKey, "/channels/telegram/register", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    expect(resp.status).toBe(400);
+    const body = (await resp.json()) as { error?: string };
+    expect(body.error).toBeTruthy();
+  });
 
-      // Extract the method from the URL (e.g., /bot123:abc/getMe -> getMe)
-      const methodMatch = path.match(/\/bot[^/]+\/(\w+)$/);
-      const method = methodMatch ? methodMatch[1] : "";
+  test("POST /channels/telegram/register without auth returns 401", async () => {
+    const resp = await relay.request("/channels/telegram/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ botToken: "fake:token" }),
+    });
+    expect(resp.status).toBe(401);
+  });
 
-      let body: unknown = null;
-      if (req.method === "POST") {
-        try {
-          body = await req.json();
-        } catch {
-          body = null;
-        }
-      }
-      telegramRequests.push({ method, body });
+  test("POST /telegram/:channelId for unknown channel returns 404", async () => {
+    const resp = await relay.request("/telegram/nonexistent-channel?secret=foo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        update_id: 1,
+        message: {
+          message_id: 1,
+          from: {
+            id: 100,
+            is_bot: false,
+            first_name: "Alice",
+            username: "alice",
+          },
+          chat: { id: 200, type: "private" },
+          date: Math.floor(Date.now() / 1000),
+          text: "Hello bot",
+        },
+      }),
+    });
+    expect(resp.status).toBe(404);
+  });
 
-      if (method === "getMe") {
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            result: {
-              id: 123456,
-              is_bot: true,
-              first_name: "TestBot",
-              username: "test_chaos_bot",
+  test("register a telegram channel via generic endpoint (for testing)", async () => {
+    const resp = await relay.authRequest(apiKey, "/channels", {
+      method: "POST",
+      body: JSON.stringify({
+        type: "telegram",
+        agentId: "test-agent",
+        enabled: true,
+        metadata: {
+          botToken: "fake:token",
+          botUsername: "test_bot",
+          webhookSecret,
+          allowedUsers: ["100"],
+        },
+      }),
+    });
+    expect(resp.status).toBe(201);
+    const body = (await resp.json()) as {
+      channel: { id: string; type: string };
+    };
+    channelId = body.channel.id;
+    expect(channelId).toBeTruthy();
+    expect(body.channel.type).toBe("telegram");
+  });
+
+  test("POST /telegram/:channelId with wrong secret returns 401", async () => {
+    const resp = await relay.request(
+      `/telegram/${channelId}?secret=wrong-secret`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: 2,
+          message: {
+            message_id: 2,
+            from: {
+              id: 100,
+              is_bot: false,
+              first_name: "Alice",
+              username: "alice",
             },
-          }),
-          { headers: { "Content-Type": "application/json" } },
-        );
-      }
+            chat: { id: 200, type: "private" },
+            date: Math.floor(Date.now() / 1000),
+            text: "Should be rejected",
+          },
+        }),
+      },
+    );
+    expect(resp.status).toBe(401);
+  });
 
-      if (method === "setWebhook") {
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            result: true,
-            description: "Webhook was set",
-          }),
-          { headers: { "Content-Type": "application/json" } },
-        );
-      }
+  test("POST /telegram/:channelId with valid secret ingests message", async () => {
+    const resp = await relay.request(
+      `/telegram/${channelId}?secret=${webhookSecret}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: 3,
+          message: {
+            message_id: 3,
+            from: {
+              id: 100,
+              is_bot: false,
+              first_name: "Alice",
+              username: "alice",
+            },
+            chat: { id: 200, type: "private" },
+            date: Math.floor(Date.now() / 1000),
+            text: "Hello from Telegram!",
+          },
+        }),
+      },
+    );
+    expect(resp.status).toBe(200);
+    const body = (await resp.json()) as { ok: boolean; messageId?: string };
+    expect(body.ok).toBe(true);
+    expect(body.messageId).toBeTruthy();
+  });
 
-      if (method === "sendMessage") {
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            result: {
-              message_id: 42,
-              chat: { id: (body as Record<string, unknown>)?.chat_id || 0 },
-              text: (body as Record<string, unknown>)?.text || "",
+  test("GET /messages returns the Telegram message", async () => {
+    const resp = await relay.authRequest(apiKey, "/messages");
+    expect(resp.status).toBe(200);
+    const body = (await resp.json()) as {
+      messages: Array<{
+        channelType: string;
+        content: string;
+        from: string;
+        metadata: { chatId: number };
+      }>;
+    };
+    const telegramMsgs = body.messages.filter(
+      (m) => m.channelType === "telegram",
+    );
+    expect(telegramMsgs).toHaveLength(1);
+    expect(telegramMsgs[0].content).toBe("Hello from Telegram!");
+    expect(telegramMsgs[0].from).toBe("alice");
+    expect(telegramMsgs[0].metadata.chatId).toBe(200);
+  });
+
+  test("POST /telegram/:channelId handles edited messages", async () => {
+    const resp = await relay.request(
+      `/telegram/${channelId}?secret=${webhookSecret}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: 4,
+          edited_message: {
+            message_id: 3,
+            from: {
+              id: 100,
+              is_bot: false,
+              first_name: "Alice",
+              username: "alice",
+            },
+            chat: { id: 200, type: "private" },
+            date: Math.floor(Date.now() / 1000),
+            edit_date: Math.floor(Date.now() / 1000),
+            text: "Hello from Telegram! (edited)",
+          },
+        }),
+      },
+    );
+    expect(resp.status).toBe(200);
+    const body = (await resp.json()) as { ok: boolean };
+    expect(body.ok).toBe(true);
+  });
+
+  test("POST /telegram/:channelId handles callback queries", async () => {
+    const resp = await relay.request(
+      `/telegram/${channelId}?secret=${webhookSecret}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: 5,
+          callback_query: {
+            id: "cb-1",
+            from: {
+              id: 100,
+              is_bot: false,
+              first_name: "Alice",
+              username: "alice",
+            },
+            message: {
+              message_id: 10,
+              chat: { id: 200, type: "private" },
               date: Math.floor(Date.now() / 1000),
             },
-          }),
-          { headers: { "Content-Type": "application/json" } },
-        );
-      }
-
-      return new Response(
-        JSON.stringify({ ok: false, description: "Unknown method" }),
-        {
-          status: 404,
-          headers: { "Content-Type": "application/json" },
-        },
-      );
-    },
-  );
-}
-
-async function stopMockTelegram(): Promise<void> {
-  if (mockTelegramServer) {
-    await mockTelegramServer.shutdown();
-    mockTelegramServer = undefined;
-  }
-}
-
-// Start the real server
-let serverProcess: Deno.ChildProcess;
-
-async function startServer(): Promise<void> {
-  const command = new Deno.Command(Deno.execPath(), {
-    args: ["run", "--allow-net", "--allow-read", "--allow-env", "src/main.ts"],
-    cwd: new URL("../../", import.meta.url).pathname,
-    stdout: "piped",
-    stderr: "piped",
-    env: { PORT: "8787" },
+            data: "button_clicked",
+          },
+        }),
+      },
+    );
+    expect(resp.status).toBe(200);
+    const body = (await resp.json()) as { ok: boolean };
+    expect(body.ok).toBe(true);
   });
-  serverProcess = command.spawn();
 
-  for (let i = 0; i < 30; i++) {
-    try {
-      const resp = await fetch(`${BASE}/health`);
-      if (resp.ok) return;
-    } catch {
-      // Not ready yet
-    }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  throw new Error("Server did not start in time");
-}
+  test("POST /telegram/:channelId ignores updates without text", async () => {
+    const resp = await relay.request(
+      `/telegram/${channelId}?secret=${webhookSecret}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: 6,
+          message: {
+            message_id: 20,
+            from: { id: 100, is_bot: false, first_name: "Alice" },
+            chat: { id: 200, type: "private" },
+            date: Math.floor(Date.now() / 1000),
+          },
+        }),
+      },
+    );
+    expect(resp.status).toBe(200);
+    const body = (await resp.json()) as { ok: boolean; messageId?: string };
+    expect(body.ok).toBe(true);
+    expect(body.messageId).toBeUndefined();
+  });
 
-async function stopServer(): Promise<void> {
-  try {
-    serverProcess.kill("SIGTERM");
-    await serverProcess.status;
-  } catch {
-    // Already dead
-  }
-}
+  test("POST /telegram/:channelId rejects invalid JSON", async () => {
+    const resp = await relay.request(
+      `/telegram/${channelId}?secret=${webhookSecret}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "not valid json",
+      },
+    );
+    expect(resp.status).toBe(400);
+  });
 
-Deno.test({
-  name: "telegram channel tests",
-  sanitizeResources: false,
-  sanitizeOps: false,
-  async fn(t) {
-    await startServer();
+  test("POST /reply for telegram channel stores response", async () => {
+    const resp = await relay.authRequest(apiKey, "/reply", {
+      method: "POST",
+      body: JSON.stringify({
+        channelType: "telegram",
+        channelId,
+        content: "Agent reply via Telegram",
+        metadata: { chatId: 200 },
+      }),
+    });
+    expect(resp.status).toBe(200);
+    const body = (await resp.json()) as { ok: boolean; responseId?: string };
+    expect(body.ok).toBe(true);
+    expect(body.responseId).toBeTruthy();
+    await relay.flushBackground();
+  });
 
-    try {
-      // Register a user session
-      const regResp = await fetch(`${BASE}/auth/register`, { method: "POST" });
-      const { apiKey } = await regResp.json();
+  test("GET /responses/:channelId returns telegram responses", async () => {
+    const resp = await relay.request(`/responses/${channelId}`);
+    expect(resp.status).toBe(200);
+    const body = (await resp.json()) as {
+      responses: Array<{ channelType: string; content: string }>;
+    };
+    const telegramResps = body.responses.filter(
+      (r) => r.channelType === "telegram",
+    );
+    expect(telegramResps).toHaveLength(1);
+    expect(telegramResps[0].content).toBe("Agent reply via Telegram");
+  });
 
-      await t.step(
-        "POST /channels/telegram/register without botToken returns 400",
-        async () => {
-          const resp = await authFetch(apiKey, "/channels/telegram/register", {
-            method: "POST",
-            body: JSON.stringify({}),
-          });
-          assertEquals(resp.status, 400);
-          const body = await resp.json();
-          assertExists(body.error);
+  test("unpaired channel rejects messages until the pairing code is sent", async () => {
+    const reg = await relay.authRequest(apiKey, "/channels", {
+      method: "POST",
+      body: JSON.stringify({
+        type: "telegram",
+        agentId: "test-agent",
+        enabled: true,
+        metadata: {
+          botToken: "fake:token",
+          botUsername: "locked_bot",
+          webhookSecret,
+          pairingCode: "PAIR1234",
         },
-      );
+      }),
+    });
+    expect(reg.status).toBe(201);
+    const lockedId = ((await reg.json()) as { channel: { id: string } }).channel
+      .id;
 
-      await t.step(
-        "POST /channels/telegram/register without auth returns 401",
-        async () => {
-          const resp = await fetch(`${BASE}/channels/telegram/register`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ botToken: "fake:token" }),
-          });
-          assertEquals(resp.status, 401);
-        },
-      );
-
-      // Note: Full registration test requires mocking Telegram API calls.
-      // The telegram.ts module calls api.telegram.org directly, so a real
-      // integration test would need a valid bot token or a mock Telegram server.
-      // We test the webhook handling below which doesn't require external API calls.
-
-      await t.step(
-        "POST /telegram/:channelId for unknown channel returns 404",
-        async () => {
-          const resp = await fetch(
-            `${BASE}/telegram/nonexistent-channel?secret=foo`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                update_id: 1,
-                message: {
-                  message_id: 1,
-                  from: {
-                    id: 100,
-                    is_bot: false,
-                    first_name: "Alice",
-                    username: "alice",
-                  },
-                  chat: { id: 200, type: "private" },
-                  date: Math.floor(Date.now() / 1000),
-                  text: "Hello bot",
-                },
-              }),
-            },
-          );
-          assertEquals(resp.status, 404);
-        },
-      );
-
-      // To test actual webhook ingestion, we manually create a telegram channel
-      // by registering it via the generic channel endpoint (simulating what
-      // registerTelegramBot would create after validating with Telegram)
-      let channelId: string;
-      const webhookSecret = "test-secret-123";
-
-      await t.step(
-        "register a telegram channel via generic endpoint (for testing)",
-        async () => {
-          const resp = await authFetch(apiKey, "/channels", {
-            method: "POST",
-            body: JSON.stringify({
-              type: "telegram",
-              agentId: "test-agent",
-              enabled: true,
-              metadata: {
-                botToken: "fake:token",
-                botUsername: "test_bot",
-                webhookSecret,
-                // Pre-paired: sender 100 is already allowlisted. Channels are
-                // fail-closed (locked until a user pairs), so ingestion tests
-                // below would otherwise be rejected as unauthorized.
-                allowedUsers: ["100"],
-              },
-            }),
-          });
-          assertEquals(resp.status, 201);
-          const body = await resp.json();
-          channelId = body.channel.id;
-          assertExists(channelId);
-          assertEquals(body.channel.type, "telegram");
-        },
-      );
-
-      await t.step(
-        "POST /telegram/:channelId with wrong secret returns 401",
-        async () => {
-          const resp = await fetch(
-            `${BASE}/telegram/${channelId}?secret=wrong-secret`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                update_id: 2,
-                message: {
-                  message_id: 2,
-                  from: {
-                    id: 100,
-                    is_bot: false,
-                    first_name: "Alice",
-                    username: "alice",
-                  },
-                  chat: { id: 200, type: "private" },
-                  date: Math.floor(Date.now() / 1000),
-                  text: "Should be rejected",
-                },
-              }),
-            },
-          );
-          assertEquals(resp.status, 401);
-        },
-      );
-
-      await t.step(
-        "POST /telegram/:channelId with valid secret ingests message",
-        async () => {
-          const resp = await fetch(
-            `${BASE}/telegram/${channelId}?secret=${webhookSecret}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                update_id: 3,
-                message: {
-                  message_id: 3,
-                  from: {
-                    id: 100,
-                    is_bot: false,
-                    first_name: "Alice",
-                    username: "alice",
-                  },
-                  chat: { id: 200, type: "private" },
-                  date: Math.floor(Date.now() / 1000),
-                  text: "Hello from Telegram!",
-                },
-              }),
-            },
-          );
-          assertEquals(resp.status, 200);
-          const body = await resp.json();
-          assertEquals(body.ok, true);
-          assertExists(body.messageId);
-        },
-      );
-
-      await t.step("GET /messages returns the Telegram message", async () => {
-        const resp = await authFetch(apiKey, "/messages");
-        assertEquals(resp.status, 200);
-        const body = await resp.json();
-        const telegramMsgs = body.messages.filter((
-          m: { channelType: string },
-        ) => m.channelType === "telegram");
-        assertEquals(telegramMsgs.length, 1);
-        assertEquals(telegramMsgs[0].content, "Hello from Telegram!");
-        assertEquals(telegramMsgs[0].from, "alice");
-        assertEquals(telegramMsgs[0].metadata.chatId, 200);
+    const post = (text: string, updateId: number) =>
+      relay.request(`/telegram/${lockedId}?secret=${webhookSecret}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          update_id: updateId,
+          message: {
+            message_id: updateId,
+            from: { id: 777, is_bot: false, first_name: "Mallory" },
+            chat: { id: 888, type: "private" },
+            date: Math.floor(Date.now() / 1000),
+            text,
+          },
+        }),
       });
 
-      await t.step(
-        "POST /telegram/:channelId handles edited messages",
-        async () => {
-          const resp = await fetch(
-            `${BASE}/telegram/${channelId}?secret=${webhookSecret}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                update_id: 4,
-                edited_message: {
-                  message_id: 3,
-                  from: {
-                    id: 100,
-                    is_bot: false,
-                    first_name: "Alice",
-                    username: "alice",
-                  },
-                  chat: { id: 200, type: "private" },
-                  date: Math.floor(Date.now() / 1000),
-                  edit_date: Math.floor(Date.now() / 1000),
-                  text: "Hello from Telegram! (edited)",
-                },
-              }),
-            },
-          );
-          assertEquals(resp.status, 200);
-          const body = await resp.json();
-          assertEquals(body.ok, true);
-        },
-      );
+    // 1. Stranger message before pairing — accepted (200) but NOT ingested.
+    const before = await post("let me in", 901);
+    expect(before.status).toBe(200);
+    expect(((await before.json()) as { messageId?: string }).messageId)
+      .toBeUndefined();
 
-      await t.step(
-        "POST /telegram/:channelId handles callback queries",
-        async () => {
-          const resp = await fetch(
-            `${BASE}/telegram/${channelId}?secret=${webhookSecret}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                update_id: 5,
-                callback_query: {
-                  id: "cb-1",
-                  from: {
-                    id: 100,
-                    is_bot: false,
-                    first_name: "Alice",
-                    username: "alice",
-                  },
-                  message: {
-                    message_id: 10,
-                    chat: { id: 200, type: "private" },
-                    date: Math.floor(Date.now() / 1000),
-                  },
-                  data: "button_clicked",
-                },
-              }),
-            },
-          );
-          assertEquals(resp.status, 200);
-          const body = await resp.json();
-          assertEquals(body.ok, true);
-        },
-      );
+    // 2. Send the pairing code — links the sender.
+    const pair = await post("PAIR1234", 902);
+    expect(pair.status).toBe(200);
 
-      await t.step(
-        "POST /telegram/:channelId ignores updates without text",
-        async () => {
-          const resp = await fetch(
-            `${BASE}/telegram/${channelId}?secret=${webhookSecret}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                update_id: 6,
-                message: {
-                  message_id: 20,
-                  from: { id: 100, is_bot: false, first_name: "Alice" },
-                  chat: { id: 200, type: "private" },
-                  date: Math.floor(Date.now() / 1000),
-                  // No text field (e.g., a photo-only message)
-                },
-              }),
-            },
-          );
-          assertEquals(resp.status, 200);
-          const body = await resp.json();
-          assertEquals(body.ok, true);
-          // No messageId since it was ignored
-          assertEquals(body.messageId, undefined);
-        },
-      );
+    // 3. Same sender, now paired — message is ingested.
+    const after = await post("now I'm in", 903);
+    expect(after.status).toBe(200);
+    expect(((await after.json()) as { messageId?: string }).messageId)
+      .toBeTruthy();
 
-      await t.step(
-        "POST /telegram/:channelId rejects invalid JSON",
-        async () => {
-          const resp = await fetch(
-            `${BASE}/telegram/${channelId}?secret=${webhookSecret}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: "not valid json",
-            },
-          );
-          assertEquals(resp.status, 400);
-        },
-      );
-
-      await t.step(
-        "POST /reply for telegram channel stores response",
-        async () => {
-          const resp = await authFetch(apiKey, "/reply", {
-            method: "POST",
-            body: JSON.stringify({
-              channelType: "telegram",
-              channelId,
-              content: "Agent reply via Telegram",
-              metadata: { chatId: 200 },
-            }),
-          });
-          assertEquals(resp.status, 200);
-          const body = await resp.json();
-          assertEquals(body.ok, true);
-          assertExists(body.responseId);
-        },
-      );
-
-      await t.step(
-        "GET /responses/:channelId returns telegram responses",
-        async () => {
-          const resp = await fetch(`${BASE}/responses/${channelId}`);
-          assertEquals(resp.status, 200);
-          const body = await resp.json();
-          const telegramResps = body.responses.filter((
-            r: { channelType: string },
-          ) => r.channelType === "telegram");
-          assertEquals(telegramResps.length, 1);
-          assertEquals(telegramResps[0].content, "Agent reply via Telegram");
-        },
-      );
-      // ── Security: an unpaired channel is fail-closed ──
-      await t.step(
-        "unpaired channel rejects messages until the pairing code is sent",
-        async () => {
-          // Fresh channel with a pairing code and NO allowlist (the real
-          // registration default).
-          const reg = await authFetch(apiKey, "/channels", {
-            method: "POST",
-            body: JSON.stringify({
-              type: "telegram",
-              agentId: "test-agent",
-              enabled: true,
-              metadata: {
-                botToken: "fake:token",
-                botUsername: "locked_bot",
-                webhookSecret,
-                pairingCode: "PAIR1234",
-              },
-            }),
-          });
-          assertEquals(reg.status, 201);
-          const lockedId = (await reg.json()).channel.id as string;
-
-          const post = (text: string, updateId: number) =>
-            fetch(`${BASE}/telegram/${lockedId}?secret=${webhookSecret}`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                update_id: updateId,
-                message: {
-                  message_id: updateId,
-                  from: { id: 777, is_bot: false, first_name: "Mallory" },
-                  chat: { id: 888, type: "private" },
-                  date: Math.floor(Date.now() / 1000),
-                  text,
-                },
-              }),
-            });
-
-          // 1. Stranger message before pairing — accepted by the webhook (200)
-          //    but NOT ingested (no messageId), so it never reaches the agent.
-          const before = await post("let me in", 901);
-          assertEquals(before.status, 200);
-          assertEquals((await before.json()).messageId, undefined);
-
-          // 2. Send the pairing code — links the sender.
-          const pair = await post("PAIR1234", 902);
-          assertEquals(pair.status, 200);
-
-          // 3. Same sender, now paired — message is ingested.
-          const after = await post("now I'm in", 903);
-          assertEquals(after.status, 200);
-          assertExists((await after.json()).messageId);
-
-          // The pre-pairing "let me in" must never have been stored.
-          const msgs = await authFetch(apiKey, "/messages");
-          const contents = (await msgs.json()).messages
-            .filter((m: { channelId: string }) => m.channelId === lockedId)
-            .map((m: { content: string }) => m.content);
-          assertEquals(contents.includes("let me in"), false);
-          assertEquals(contents.includes("now I'm in"), true);
-        },
-      );
-    } finally {
-      await stopServer();
-      await stopMockTelegram();
-    }
-  },
+    // Pre-pairing message was never stored.
+    const msgs = await relay.authRequest(apiKey, "/messages");
+    const contents = (
+      (await msgs.json()) as {
+        messages: Array<{ channelId: string; content: string }>;
+      }
+    ).messages
+      .filter((m) => m.channelId === lockedId)
+      .map((m) => m.content);
+    expect(contents).not.toContain("let me in");
+    expect(contents).toContain("now I'm in");
+  });
 });

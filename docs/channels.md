@@ -1,6 +1,6 @@
 # CHAOS Channels System
 
-The **Channels System** is the secure, event-driven bridge that connects your isolated Chrome extension agents to the external world. Because browser extensions run on local client machines behind sandboxed networks without public IP addresses or open ports, Chaos relies on a public-facing **Relay Server** (built in Deno and hosted on Deno Deploy) to act as a secure proxy.
+The **Channels System** is the secure, event-driven bridge that connects your isolated Chrome extension agents to the external world. Because browser extensions run on local client machines behind sandboxed networks without public IP addresses or open ports, Chaos relies on a public-facing **Relay Server** (running on Cloudflare Workers + Durable Objects) to act as a secure proxy.
 
 This document outlines the detailed architecture, channel routing classifications (One-Way vs. Bidirectional), and deep execution mechanics of our channels, including the **Email Channel** integration.
 
@@ -10,17 +10,17 @@ This document outlines the detailed architecture, channel routing classification
 
 The system coordinates between three primary actors:
 1. **The External Source**: Any external platform (Telegram, GitHub webhooks, Discord, Inbound Email) sending events.
-2. **The Relay Server**: A lightweight, authenticated Deno service backed by Deno KV for sessions, channels, and message persistence.
+2. **The Relay Server**: A lightweight, authenticated Cloudflare Workers service backed by `ChaosRelayDO` (Durable Object SQLite + WebSocket Hibernation) and R2 for sessions, channels, attachments, and message persistence.
 3. **The Chrome Extension**: The local client runtime running the `agent-do` agent loop, OPFS storage, and Chrome event listeners.
 
 ```
  +-----------------+          +-----------------------------------+          +------------------------------+
- | External Source |          | Relay Server (Deno Deploy)        |          | Chrome Extension             |
+ | External Source |          | Relay Server (Cloudflare Workers) |          | Chrome Extension             |
  |                 |          |                                   |          |                              |
  |   Webhook POST  |          |  POST /webhook/:id                |          |                              |
  |  -------------->|=========>|  1. Validate signature / secret   |          |                              |
- |                 |          |  2. Store in Deno KV              |          |                              |
- |                 |          |  3. Trigger kv.watch()            |          |                              |
+ |                 |          |  2. Store in DO SQLite KV         |          |                              |
+ |                 |          |  3. Push via WS Hibernation       |          |                              |
  |                 |          |                                   |          |                              |
  |                 |          |  WebSocket: /ws?token=...         |          |  WebSocket Connection        |
  |                 |          |  ================================>|=========>|  - Wakes up BG script        |
@@ -43,7 +43,7 @@ Channels are classified into two models based on their platform capabilities:
 ### A. One-Way (Inbound-Only) Channels
 *   **Examples**: Generic HTTP `webhook`.
 *   **Inbound Flow**: The external service POSTs JSON payloads to `POST /webhook/{channelId}?token={secret}`. The payload is validated via the token secret, stored in KV, and pushed to the extension.
-*   **Outbound Flow**: Because generic webhooks are one-way HTTP pushes, the Relay has no downstream platform endpoint to push replies back to. When the agent produces a reply, the relay merely calls `addResponse(channelId, response)` to store the output in Deno KV. 
+*   **Outbound Flow**: Because generic webhooks are one-way HTTP pushes, the Relay has no downstream platform endpoint to push replies back to. When the agent produces a reply, the relay merely calls `addResponse(channelId, response)` to store the output in Durable Object SQLite KV. 
 *   **Retrieval**: The calling service must poll `GET /responses/{channelId}?since={ISO8601}` to retrieve the agent's replies.
 
 ### B. Bidirectional Channels
@@ -57,8 +57,8 @@ Channels are classified into two models based on their platform capabilities:
 
 Manifest V3 background service workers (`background.ts`) are frequently terminated by Chrome. Chaos uses a dual-path pipeline to guarantee that triggers are received:
 
-1.  **WebSocket + `kv.watch()` (Active Path)**: When Chrome is running, the extension holds a persistent WebSocket connection to `GET /ws?token={apiKey}`. When a channel receives an inbound message, the relay writes it to Deno KV. Deno’s `kv.watch()` detects the write instantly across server isolates and pushes the message payload down the WebSocket, immediately waking up the background worker.
-2.  **Alarm-Based Polling (Fallback Path)**: If the WebSocket disconnects, the relay holds the messages in Deno KV (capped at 100 messages per user, retained for 24 hours). The extension runs a periodic Chrome Alarm that polls `GET /messages?since={last_timestamp}` to sync offline events.
+1.  **WebSocket Hibernation (Active Path)**: When Chrome is running, the extension holds a persistent WebSocket connection to `GET /ws?token={apiKey}`. When a channel receives an inbound message, `ChaosRelayDO` writes it to Durable Object SQLite KV, claims exactly-once delivery atomically, and pushes the message payload down the WebSocket, immediately waking up the background worker.
+2.  **Alarm-Based Polling (Fallback Path)**: If the WebSocket disconnects, the relay holds the messages in Durable Object SQLite KV (capped at 100 messages per user, retained for 24 hours). The extension runs a periodic Chrome Alarm that polls `GET /messages?since={last_timestamp}` to sync offline events.
 
 ---
 
@@ -70,7 +70,7 @@ The **Email Channel** is a robust bidirectional bridge built on top of **Resend*
 1.  **Creation**: When you create an email channel, the relay generates a unique address matching `{channelName}-{randomSuffix}@{domain}` (using `crypto.getRandomValues` to generate a 10-character suffix to prevent address collisions).
 2.  **Verification Token**: The relay generates a UUID `verificationToken` and sends an HTML verification email via Resend to your personal email:
     `GET /email/verify?token={token}&channelId={id}`.
-3.  **Activation**: Clicking the verification link updates the channel metadata in Deno KV, sets `verified: true`, and adds your verified email address to the channel's `allowedSenders` list.
+3.  **Activation**: Clicking the verification link updates the channel metadata in Durable Object SQLite KV, sets `verified: true`, and adds your verified email address to the channel's `allowedSenders` list.
 
 ### B. Inbound Processing (`POST /email/inbound`)
 1.  **Svix Signature Verification**: If a `RESEND_WEBHOOK_SECRET` is set, the server verifies the Svix HMAC-SHA256 signature headers (`svix-id`, `svix-timestamp`, `svix-signature`) to guarantee the inbound request originated from Resend.

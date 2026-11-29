@@ -1,10 +1,7 @@
 // Crypto, rate limiter, nonce tracker, and message expiry tests
-// Run with: deno test --allow-all src/__tests__/crypto.test.ts
+// Run with: npm run test:unit
 
-import {
-  assertEquals,
-  assertNotEquals,
-} from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { expect, test } from "vitest";
 import {
   ensureServerKeyPair,
   getServerPublicKey,
@@ -13,7 +10,7 @@ import {
   NonceTracker,
   verifyRequestSignature,
 } from "../crypto.ts";
-import { RATE_LIMITS, RateLimiter } from "../rate-limit.ts";
+import { RateLimiter } from "../rate-limit.ts";
 import {
   isMetadataWithinLimits,
   sanitizeContent,
@@ -34,15 +31,18 @@ const SIGN_ALGORITHM = { name: "ECDSA", hash: "SHA-256" } as const;
 // ── Helper: generate a test keypair ──
 
 async function generateTestKeyPair() {
-  const keyPair = await crypto.subtle.generateKey(ALGORITHM, true, [
+  const keyPair = (await crypto.subtle.generateKey(ALGORITHM, true, [
     "sign",
     "verify",
-  ]);
-  const privateKeyJwk = await crypto.subtle.exportKey(
+  ])) as CryptoKeyPair;
+  const privateKeyJwk = (await crypto.subtle.exportKey(
     "jwk",
     keyPair.privateKey,
-  );
-  const publicKeyJwk = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
+  )) as JsonWebKey;
+  const publicKeyJwk = (await crypto.subtle.exportKey(
+    "jwk",
+    keyPair.publicKey,
+  )) as JsonWebKey;
   return { privateKeyJwk, publicKeyJwk, privateKey: keyPair.privateKey };
 }
 
@@ -83,15 +83,15 @@ async function computeBodyHash(body: string): Promise<string> {
 
 // ── Tests ──
 
-Deno.test("Server keypair generation", async () => {
+test("Server keypair generation", async () => {
   await ensureServerKeyPair();
   const publicKey = await getServerPublicKey();
-  assertNotEquals(publicKey, null);
-  assertEquals(publicKey!.kty, "EC");
-  assertEquals(publicKey!.crv, "P-256");
+  expect(publicKey).not.toBeNull();
+  expect(publicKey!.kty).toBe("EC");
+  expect(publicKey!.crv).toBe("P-256");
 });
 
-Deno.test("Signature creation and verification", async () => {
+test("Signature creation and verification", async () => {
   const { publicKeyJwk, privateKey } = await generateTestKeyPair();
 
   const timestamp = new Date().toISOString();
@@ -110,10 +110,10 @@ Deno.test("Signature creation and verification", async () => {
     path,
     bodyHash,
   );
-  assertEquals(valid, true);
+  expect(valid).toBe(true);
 });
 
-Deno.test("Signature verification fails with wrong key", async () => {
+test("Signature verification fails with wrong key", async () => {
   const { privateKey } = await generateTestKeyPair();
   const { publicKeyJwk: wrongPublicKey } = await generateTestKeyPair();
 
@@ -133,10 +133,10 @@ Deno.test("Signature verification fails with wrong key", async () => {
     path,
     bodyHash,
   );
-  assertEquals(valid, false);
+  expect(valid).toBe(false);
 });
 
-Deno.test("Signature verification fails with tampered path", async () => {
+test("Signature verification fails with tampered path", async () => {
   const { publicKeyJwk, privateKey } = await generateTestKeyPair();
 
   const timestamp = new Date().toISOString();
@@ -156,10 +156,10 @@ Deno.test("Signature verification fails with tampered path", async () => {
     "/reply",
     bodyHash,
   );
-  assertEquals(valid, false);
+  expect(valid).toBe(false);
 });
 
-Deno.test("Signature verification with body content", async () => {
+test("Signature verification with body content", async () => {
   const { publicKeyJwk, privateKey } = await generateTestKeyPair();
 
   const timestamp = new Date().toISOString();
@@ -179,144 +179,136 @@ Deno.test("Signature verification with body content", async () => {
     path,
     bodyHash,
   );
-  assertEquals(valid, true);
+  expect(valid).toBe(true);
 });
 
-Deno.test("Timestamp freshness - recent timestamp is fresh", () => {
+test("Timestamp freshness - recent timestamp is fresh", () => {
   const timestamp = new Date().toISOString();
-  assertEquals(isTimestampFresh(timestamp), true);
+  expect(isTimestampFresh(timestamp)).toBe(true);
 });
 
-Deno.test("Timestamp freshness - old timestamp is stale", () => {
+test("Timestamp freshness - old timestamp is stale", () => {
   const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-  assertEquals(isTimestampFresh(tenMinutesAgo), false);
+  expect(isTimestampFresh(tenMinutesAgo)).toBe(false);
 });
 
-Deno.test("Timestamp freshness - custom max age", () => {
+test("Timestamp freshness - custom max age", () => {
   const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000).toISOString();
   // Default 5 min window: should be fresh
-  assertEquals(isTimestampFresh(twoMinutesAgo), true);
+  expect(isTimestampFresh(twoMinutesAgo)).toBe(true);
   // Custom 1 min window: should be stale
-  assertEquals(isTimestampFresh(twoMinutesAgo, 60_000), false);
+  expect(isTimestampFresh(twoMinutesAgo, 60_000)).toBe(false);
 });
 
-Deno.test("Timestamp freshness - invalid timestamp", () => {
-  assertEquals(isTimestampFresh("not-a-date"), false);
+test("Timestamp freshness - invalid timestamp", () => {
+  expect(isTimestampFresh("not-a-date")).toBe(false);
 });
 
-Deno.test("Nonce tracker - new nonce accepted", () => {
+test("Nonce tracker - new nonce accepted", () => {
   const tracker = new NonceTracker();
   try {
-    assertEquals(tracker.check("nonce1"), true);
-    assertEquals(tracker.size, 1);
+    expect(tracker.check("nonce1")).toBe(true);
+    expect(tracker.size).toBe(1);
   } finally {
     tracker.destroy();
   }
 });
 
-Deno.test("Nonce tracker - replay detected", () => {
+test("Nonce tracker - replay detected", () => {
   const tracker = new NonceTracker();
   try {
-    assertEquals(tracker.check("nonce1"), true);
-    assertEquals(tracker.check("nonce1"), false); // replay
-    assertEquals(tracker.check("nonce2"), true);
-    assertEquals(tracker.size, 2);
+    expect(tracker.check("nonce1")).toBe(true);
+    expect(tracker.check("nonce1")).toBe(false); // replay
+    expect(tracker.check("nonce2")).toBe(true);
+    expect(tracker.size).toBe(2);
   } finally {
     tracker.destroy();
   }
 });
 
-Deno.test("Nonce tracker - cleanup removes expired nonces", () => {
-  // Use a very short TTL for testing
+test("Nonce tracker - cleanup removes expired nonces", () => {
   const tracker = new NonceTracker(1); // 1ms TTL
   try {
     tracker.check("nonce1");
-    // Wait a tiny bit for the nonce to expire
-    // Then cleanup should remove it
-    // We manually call cleanup after a small delay
-    tracker.cleanup();
-    // After cleanup with 1ms TTL, the nonce should be gone after some time
-    // For deterministic testing, we check that after cleanup with expired nonces, they're removed
-    assertEquals(tracker.size <= 1, true); // may or may not have been cleaned depending on timing
+    tracker.cleanup(Date.now() + 10);
+    expect(tracker.size).toBe(0);
   } finally {
     tracker.destroy();
   }
 });
 
-Deno.test("Body hash consistency", async () => {
+test("Body hash consistency", async () => {
   const hash1 = await hashBody("hello world");
   const hash2 = await hashBody("hello world");
-  assertEquals(hash1, hash2);
+  expect(hash1).toBe(hash2);
 
   const hash3 = await hashBody("different content");
-  assertNotEquals(hash1, hash3);
+  expect(hash1).not.toBe(hash3);
 });
 
-Deno.test("Body hash of empty string", async () => {
+test("Body hash of empty string", async () => {
   const hash = await hashBody("");
   // SHA-256 of empty string is well-known
-  assertEquals(
-    hash,
+  expect(hash).toBe(
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   );
 });
 
 // ── Rate limiter tests ──
 
-Deno.test("Rate limiter - allows requests within limit", () => {
+test("Rate limiter - allows requests within limit", () => {
   const limiter = new RateLimiter();
   try {
-    assertEquals(limiter.check("key1", 3, 60_000), true);
-    assertEquals(limiter.check("key1", 3, 60_000), true);
-    assertEquals(limiter.check("key1", 3, 60_000), true);
+    expect(limiter.check("key1", 3, 60_000)).toBe(true);
+    expect(limiter.check("key1", 3, 60_000)).toBe(true);
+    expect(limiter.check("key1", 3, 60_000)).toBe(true);
   } finally {
     limiter.destroy();
   }
 });
 
-Deno.test("Rate limiter - blocks requests over limit", () => {
+test("Rate limiter - blocks requests over limit", () => {
   const limiter = new RateLimiter();
   try {
-    assertEquals(limiter.check("key1", 2, 60_000), true);
-    assertEquals(limiter.check("key1", 2, 60_000), true);
-    assertEquals(limiter.check("key1", 2, 60_000), false); // blocked
+    expect(limiter.check("key1", 2, 60_000)).toBe(true);
+    expect(limiter.check("key1", 2, 60_000)).toBe(true);
+    expect(limiter.check("key1", 2, 60_000)).toBe(false); // blocked
   } finally {
     limiter.destroy();
   }
 });
 
-Deno.test("Rate limiter - different keys are independent", () => {
+test("Rate limiter - different keys are independent", () => {
   const limiter = new RateLimiter();
   try {
-    assertEquals(limiter.check("key1", 1, 60_000), true);
-    assertEquals(limiter.check("key1", 1, 60_000), false); // blocked
-    assertEquals(limiter.check("key2", 1, 60_000), true); // different key, allowed
+    expect(limiter.check("key1", 1, 60_000)).toBe(true);
+    expect(limiter.check("key1", 1, 60_000)).toBe(false); // blocked
+    expect(limiter.check("key2", 1, 60_000)).toBe(true); // different key, allowed
   } finally {
     limiter.destroy();
   }
 });
 
-Deno.test("Rate limiter - window reset allows new requests", () => {
+test("Rate limiter - window reset allows new requests", async () => {
   const limiter = new RateLimiter();
   try {
-    // Use a 1ms window so it expires immediately
-    assertEquals(limiter.check("key1", 1, 1), true);
-    assertEquals(limiter.check("key1", 1, 1), false); // might still be in window
-    // After the window expires (practically immediate with 1ms), should be allowed
-    // This is somewhat timing-dependent, but with 1ms window it should pass
+    expect(limiter.check("key1", 1, 15)).toBe(true);
+    expect(limiter.check("key1", 1, 15)).toBe(false);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(limiter.check("key1", 1, 15)).toBe(true);
   } finally {
     limiter.destroy();
   }
 });
 
-Deno.test("Rate limiter - remaining count", () => {
+test("Rate limiter - remaining count", () => {
   const limiter = new RateLimiter();
   try {
-    assertEquals(limiter.remaining("key1", 5), 5); // no window yet
+    expect(limiter.remaining("key1", 5)).toBe(5); // no window yet
     limiter.check("key1", 5, 60_000);
-    assertEquals(limiter.remaining("key1", 5), 4);
+    expect(limiter.remaining("key1", 5)).toBe(4);
     limiter.check("key1", 5, 60_000);
-    assertEquals(limiter.remaining("key1", 5), 3);
+    expect(limiter.remaining("key1", 5)).toBe(3);
   } finally {
     limiter.destroy();
   }
@@ -324,53 +316,51 @@ Deno.test("Rate limiter - remaining count", () => {
 
 // ── Sanitization tests ──
 
-Deno.test("stripHtml removes HTML tags", () => {
-  assertEquals(stripHtml("<b>bold</b>"), "bold");
-  assertEquals(stripHtml('<script>alert("xss")</script>'), 'alert("xss")');
-  assertEquals(stripHtml("plain text"), "plain text");
-  assertEquals(stripHtml("<p>paragraph</p><br>"), "paragraph");
+test("stripHtml removes HTML tags", () => {
+  expect(stripHtml("<b>bold</b>")).toBe("bold");
+  expect(stripHtml('<script>alert("xss")</script>')).toBe('alert("xss")');
+  expect(stripHtml("plain text")).toBe("plain text");
+  expect(stripHtml("<p>paragraph</p><br>")).toBe("paragraph");
 });
 
-Deno.test("sanitizeContent enforces size limit", () => {
+test("sanitizeContent enforces size limit", () => {
   const bigContent = "a".repeat(70_000);
   const result = sanitizeContent(bigContent);
-  assertEquals(result.content.length, 64 * 1024);
-  assertEquals(result.truncated, true);
+  expect(result.content.length).toBe(64 * 1024);
+  expect(result.truncated).toBe(true);
 });
 
-Deno.test("sanitizeContent passes normal content", () => {
+test("sanitizeContent passes normal content", () => {
   const result = sanitizeContent("Hello world");
-  assertEquals(result.content, "Hello world");
-  assertEquals(result.truncated, false);
+  expect(result.content).toBe("Hello world");
+  expect(result.truncated).toBe(false);
 });
 
-Deno.test("isMetadataWithinLimits", () => {
-  assertEquals(isMetadataWithinLimits(undefined), true);
-  assertEquals(isMetadataWithinLimits({ key: "value" }), true);
-  // Create oversized metadata
+test("isMetadataWithinLimits", () => {
+  expect(isMetadataWithinLimits(undefined)).toBe(true);
+  expect(isMetadataWithinLimits({ key: "value" })).toBe(true);
   const big: Record<string, unknown> = {};
   for (let i = 0; i < 500; i++) {
     big[`key${i}`] = "a".repeat(20);
   }
-  assertEquals(isMetadataWithinLimits(big), false);
+  expect(isMetadataWithinLimits(big)).toBe(false);
 });
 
-Deno.test("sanitizeMessage validates content", () => {
+test("sanitizeMessage validates content", () => {
   const result = sanitizeMessage("", undefined);
-  assertEquals(result.valid, false);
+  expect(result.valid).toBe(false);
 
   const result2 = sanitizeMessage("Hello", undefined);
-  assertEquals(result2.valid, true);
-  assertEquals(result2.content, "Hello");
+  expect(result2.valid).toBe(true);
+  expect(result2.content).toBe("Hello");
 });
 
 // ── Message expiry tests ──
 
-Deno.test("Message expiry cleanup removes old messages", async () => {
+test("Message expiry cleanup removes old messages", async () => {
   const testUserId = "expiry-test-user";
   await clearMessages(testUserId);
 
-  // Add a message with old timestamp (25 hours ago)
   const oldMsg: StoredMessage = {
     id: "old1",
     userId: testUserId,
@@ -382,7 +372,6 @@ Deno.test("Message expiry cleanup removes old messages", async () => {
   };
   await addMessage(testUserId, oldMsg);
 
-  // Add a recent message
   const newMsg: StoredMessage = {
     id: "new1",
     userId: testUserId,
@@ -394,19 +383,19 @@ Deno.test("Message expiry cleanup removes old messages", async () => {
   };
   await addMessage(testUserId, newMsg);
 
-  assertEquals((await getMessages(testUserId)).length, 2);
+  expect((await getMessages(testUserId)).length).toBe(2);
 
   const removed = cleanupExpiredMessages();
-  assertEquals(removed >= 1, true); // at least the old message was removed
+  expect(removed).toBeGreaterThanOrEqual(1);
 
   const remaining = await getMessages(testUserId);
-  assertEquals(remaining.length, 1);
-  assertEquals(remaining[0].id, "new1");
+  expect(remaining.length).toBe(1);
+  expect(remaining[0].id).toBe("new1");
 
   await clearMessages(testUserId);
 });
 
-Deno.test("Message expiry cleanup keeps recent messages", async () => {
+test("Message expiry cleanup keeps recent messages", async () => {
   const testUserId = "expiry-test-user-2";
   await clearMessages(testUserId);
 
@@ -421,10 +410,9 @@ Deno.test("Message expiry cleanup keeps recent messages", async () => {
   };
   await addMessage(testUserId, msg);
 
-  const removed = cleanupExpiredMessages();
-  // The recent message should not be removed
+  cleanupExpiredMessages();
   const remaining = await getMessages(testUserId);
-  assertEquals(remaining.length, 1);
+  expect(remaining.length).toBe(1);
 
   await clearMessages(testUserId);
 });

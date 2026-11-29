@@ -27,7 +27,7 @@
 - [x] docker-compose.yml
 - [x] Environment variable documentation (all 9 variables)
 - [x] Reverse proxy setup (nginx and Caddy)
-- [x] Deployment guides (Deno Deploy, Docker, Fly.io, generic VPS)
+- [x] Deployment guides (Cloudflare Workers, Docker, reverse proxy)
 - [x] Security considerations
 - [x] Monitoring and admin dashboard
 
@@ -40,7 +40,7 @@
 
 ## Problem
 
-The relay server is currently one implementation (Deno Deploy). For CHAOS to be truly open:
+The relay server is currently one implementation (Cloudflare Workers). For CHAOS to be truly open:
 
 1. **Third-party clients** should be able to talk to our relay (not just our extension)
 2. **Third-party relays** should be able to replace ours (self-hosted, different platforms)
@@ -53,7 +53,7 @@ Without a spec, the relay protocol is implicitly defined by whatever our code ha
 - **OpenAPI specification** for the relay server API
 - **Conformance test suite** that validates any relay implementation
 - **Client SDK** specification so any client can integrate
-- **Self-hosting guide** with Docker/Deno/Node instructions
+- **Self-hosting guide** with Cloudflare Workers / Wrangler / Docker instructions
 
 ## Architecture
 
@@ -68,7 +68,7 @@ Without a spec, the relay protocol is implicitly defined by whatever our code ha
 ┌──────┴──────┐       ┌───────┴───────┐
 │ Conformance │       │ Client SDK    │
 │ Test Suite  │       │ Specification │
-│ (Deno/Node) │       │               │
+│  (Vitest)   │       │               │
 └──────┬──────┘       └───────┬───────┘
        │                       │
        │  validates            │  implements
@@ -76,8 +76,8 @@ Without a spec, the relay protocol is implicitly defined by whatever our code ha
 ┌──────┴──────┐       ┌───────┴───────┐
 │ Any Relay   │       │ Any Client    │
 │ Server      │       │ (Extension,   │
-│ (Deno, Node,│       │  CLI, SDK,    │
-│  Go, Rust)  │       │  3rd party)   │
+│ (Workers,   │       │  CLI, SDK,    │
+│  Node, Go)  │       │  3rd party)   │
 └─────────────┘       └───────────────┘
 ```
 
@@ -194,17 +194,17 @@ Create `packages/server/tests/conformance/` with tests that:
 6. **Tests rate limiting**: verify limits are enforced
 7. **Tests error handling**: malformed requests, missing fields, invalid JSON
 
-Test runner: Deno test or Vitest, configurable target URL.
+Test runner: Vitest (Node 22+ native `fetch` + `WebSocket`), configurable target URL via `RELAY_URL`.
 
 ```bash
 # Test our production relay
-deno task test:conformance --url https://chaos--main.paulkinlan-ea.deno.net
+RELAY_URL=https://chaos-relay.com npm run test:conformance
 
-# Test a local instance
-deno task test:conformance --url http://localhost:8787
+# Test a local Wrangler instance
+RELAY_URL=http://localhost:8787 npm run test:conformance
 
 # Test a third-party implementation
-deno task test:conformance --url https://my-relay.example.com
+RELAY_URL=https://my-relay.example.com npm run test:conformance
 ```
 
 ### Phase 3: Client SDK Specification
@@ -220,13 +220,11 @@ Document the client-side protocol so anyone can build a compatible client:
 
 ### Phase 4: Self-Hosting Guide
 
-1. Docker image for the relay server
-2. docker-compose.yml with Deno KV SQLite backend
-3. Environment variable documentation
+1. Cloudflare Workers quickstart (`wrangler.jsonc`, Durable Objects, R2, Email Routing)
+2. Docker image and `docker-compose.yml` running Wrangler/workerd with persistent volume
+3. Environment variable and secrets documentation
 4. Reverse proxy setup (nginx, Caddy)
 5. Domain and TLS configuration
-6. Deno Deploy quickstart (current approach)
-7. Fly.io / Railway / Render deployment guides
 
 ### Phase 5: Reference Client Library
 
@@ -235,7 +233,7 @@ A minimal TypeScript client library (`@chaos/relay-client`) that:
 2. Signs requests
 3. Manages WebSocket connections with reconnect
 4. Provides typed methods for all endpoints
-5. Can be used in any JavaScript environment (browser, Node, Deno)
+5. Can be used in any JavaScript environment (browser, Node, Cloudflare Workers)
 
 ## Open Questions
 

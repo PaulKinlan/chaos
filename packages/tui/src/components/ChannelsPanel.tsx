@@ -55,7 +55,7 @@ export function ChannelsPanel({ defaultAgentId }: ChannelsPanelProps) {
       if (ch === 'c') {
         setView('connect');
         setInputStep(0);
-        setInputBuffer(settings?.serverUrl || 'https://chaos-relay.deno.dev');
+        setInputBuffer(settings?.serverUrl || 'https://chaos-relay.com');
         return;
       }
       if (ch === 'w') { setView('add-webhook'); setInputStep(0); setInputBuffer(''); return; }

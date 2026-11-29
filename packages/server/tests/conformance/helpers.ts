@@ -2,12 +2,20 @@
 // These helpers are implementation-agnostic — they work against any server
 // that implements the CHAOS relay protocol.
 
-const ALGORITHM: EcKeyGenParams = { name: "ECDSA", namedCurve: "P-256" };
-const SIGN_ALGORITHM: EcdsaParams = { name: "ECDSA", hash: "SHA-256" };
+import dns from "node:dns";
+import net from "node:net";
+
+// Prefer IPv4 directly so networks with blackholed IPv6 routes don't stall
+// dual-stack TLS / WebSocket handshakes.
+dns.setDefaultResultOrder("ipv4first");
+net.setDefaultAutoSelectFamily(false);
+
+const ALGORITHM = { name: "ECDSA", namedCurve: "P-256" } as const;
+const SIGN_ALGORITHM = { name: "ECDSA", hash: "SHA-256" } as const;
 
 /** Read the base URL from RELAY_URL env var, or default to localhost:8787. */
 export function getBaseUrl(): string {
-  return Deno.env.get("RELAY_URL") || "http://localhost:8787";
+  return (process.env.RELAY_URL || "http://localhost:8787").replace(/\/+$/, "");
 }
 
 /** Generate an ECDSA P-256 keypair and export the public key as JWK. */
@@ -16,11 +24,14 @@ export async function generateKeyPair(): Promise<{
   publicKey: CryptoKey;
   publicKeyJwk: JsonWebKey;
 }> {
-  const keyPair = await crypto.subtle.generateKey(ALGORITHM, true, [
+  const keyPair = (await crypto.subtle.generateKey(ALGORITHM, true, [
     "sign",
     "verify",
-  ]);
-  const publicKeyJwk = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
+  ])) as CryptoKeyPair;
+  const publicKeyJwk = (await crypto.subtle.exportKey(
+    "jwk",
+    keyPair.publicKey,
+  )) as JsonWebKey;
   return {
     privateKey: keyPair.privateKey,
     publicKey: keyPair.publicKey,
@@ -91,7 +102,7 @@ export async function register(): Promise<Credentials> {
     );
   }
 
-  const data = await resp.json();
+  const data = (await resp.json()) as { userId: string; apiKey: string };
   return {
     userId: data.userId,
     apiKey: data.apiKey,
@@ -121,7 +132,7 @@ export async function registerLegacy(): Promise<{
       `Legacy registration failed: ${resp.status} ${resp.statusText} — ${text}`,
     );
   }
-  const data = await resp.json();
+  const data = (await resp.json()) as { userId: string; apiKey: string };
   return { userId: data.userId, apiKey: data.apiKey };
 }
 

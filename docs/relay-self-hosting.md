@@ -1,43 +1,53 @@
 # Self-Hosting the CHAOS Relay Server
 
-The CHAOS relay server bridges external services (Telegram, Discord, Email, webhooks) to the CHAOS Chrome extension. You can run your own relay instead of using the hosted default.
+The CHAOS relay server bridges external services (Telegram, Discord, Email, webhooks, MCP) to CHAOS clients (Chrome extension, TUI, SDK). You can deploy your own relay to Cloudflare Workers or run it in a container instead of using `https://chaos-relay.com`.
 
 ## Prerequisites
 
-- [Deno](https://deno.com/) v1.40+ (for native Deno KV support)
-- A domain name with TLS (required for Telegram/Discord webhooks)
-- Optional: Docker for containerized deployment
+- **Node.js 22+** and npm
+- A [Cloudflare account](https://dash.cloudflare.com/) (for Cloudflare Workers + Durable Objects + R2 + Email Routing) — recommended
+- Optional: Docker for self-hosted container deployment using Wrangler (`workerd`)
+- A domain name with TLS (required for Telegram/Discord webhooks and email channels)
 
-## Environment Variables
+## Configuration & Secrets
 
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `PORT` | No | `8787` | HTTP port the server listens on |
-| `CHAOS_ADMIN_KEY` | No | -- | Password for the admin dashboard at `/admin`. If not set, admin endpoints return 503. |
-| `CHAOS_ENCRYPTION_KEY` | No | auto-generated | AES key for encrypting sensitive data (bot tokens) in KV. If not set, one is derived automatically. Set this explicitly when running multiple instances to ensure they can decrypt each other's data. |
-| `CHAOS_EMAIL_DOMAIN` | No | -- | Domain for inbound email addresses (e.g., `relay.example.com`). Required only if you want email channels. |
-| `RESEND_API_KEY` | No | -- | [Resend](https://resend.com/) API key for sending email replies and verification emails. Required for email channels. |
-| `RESEND_WEBHOOK_SECRET` | No | -- | Webhook signing secret from Resend, used to verify inbound email webhooks. |
-| `LOG_LEVEL` | No | `info` | Logging verbosity: `debug`, `info`, `warn`, `error` |
-| `LOG_FORMAT` | No | `pretty` | Log output format: `pretty` (human-readable) or `json` (structured) |
-| `DENO_DEPLOYMENT_ID` | No | -- | Set automatically on Deno Deploy. When present, the server omits the port option (Deno Deploy manages the listener). |
+Bindings live in `packages/server/wrangler.jsonc`. Secrets should be set via `npx wrangler secret put <NAME>` (or `.dev.vars` locally — never commit `.dev.vars`).
+
+| Variable / Binding | Type | Required | Description |
+|--------------------|------|----------|-------------|
+| `CHAOS_RELAY` | Durable Object (`ChaosRelayDO`) | Yes | SQLite-backed KV persistence + WebSocket Hibernation + alarm TTL cleanup |
+| `CHAOS_ATTACHMENTS` | R2 Bucket (`chaos-attachments`) | For inbound email attachments | Bounded storage (up to 3 attachments, 5 MiB each) for Cloudflare Email Routing |
+| `EMAIL` | Cloudflare `send_email` binding | For Cloudflare Email Sending | Outbound verification emails and threaded replies with attachments |
+| `CHAOS_EMAIL_DOMAIN` | Var | For email | Inbound/outbound email domain (e.g. `chaos-relay.email` or your own domain) |
+| `CHAOS_ADMIN_KEY` | Secret | Recommended | Password for the admin dashboard at `/admin`. If unset, `/admin/*` returns 503. |
+| `CHAOS_ENCRYPTION_KEY` | Secret | Recommended | PBKDF2 seed for AES-256-GCM encryption of bot tokens at rest (`openssl rand -hex 32`). |
+| `CHAOS_PUBLIC_URL` | Var | Optional | Explicit public origin override if behind a custom proxy |
+| `RESEND_API_KEY` | Secret | Optional fallback | Resend API key used only if the Cloudflare `EMAIL` binding is not configured |
+| `RESEND_WEBHOOK_SECRET` | Secret | Optional fallback | Svix webhook signing secret for `/email/inbound` Resend webhooks |
+| `WS_MAX_CONN_PER_USER` | Var | Optional (`5`) | Per-user WebSocket connection cap (oldest closed first) |
+| `LOG_LEVEL` | Var | Optional (`info`) | Logging verbosity: `debug`, `info`, `warn`, `error` |
+| `LOG_FORMAT` | Var | Optional (`json`) | Log output format: `json` or `pretty` |
 
 ## Running Locally
 
-Clone the repository and start the server:
+Clone the repository, install dependencies, and start Wrangler's local runtime (`workerd`):
 
 ```bash
-git clone https://github.com/nichochar/chaos.git
-cd chaos/packages/server
+git clone https://github.com/PaulKinlan/chaos.git
+cd chaos
+npm ci
 
-# Development mode (auto-reload on file changes)
-deno task dev
+cd packages/server
+# Create local secrets in packages/server/.dev.vars (gitignored):
+cat > .dev.vars <<'EOF'
+CHAOS_ADMIN_KEY=local-admin-secret
+CHAOS_ENCRYPTION_KEY=local-dev-encryption-key
+EOF
 
-# Production mode
-deno task start
+npm run dev
 ```
 
-The server starts on `http://localhost:8787` by default. Test it:
+The server starts on `http://localhost:8787` by default. Verify it:
 
 ```bash
 curl http://localhost:8787/health
@@ -48,164 +58,86 @@ Expected response:
 ```json
 {
   "status": "ok",
-  "version": "0.1.0",
+  "version": "0.1.166",
+  "deploymentId": "workers",
+  "runtime": "cloudflare-workers",
   "kv": true,
   "websockets": 0,
   "uptime": 5
 }
 ```
 
-### With Environment Variables
-
-```bash
-CHAOS_ADMIN_KEY=my-secret-password \
-LOG_LEVEL=debug \
-deno task start
-```
-
-Then visit `http://localhost:8787/admin` to access the admin dashboard.
+Visit `http://localhost:8787/admin` to sign into the admin dashboard with your `CHAOS_ADMIN_KEY`.
 
 ### Running Tests
 
 ```bash
-# Unit tests
-deno task test
-
-# Conformance tests against a running server
-deno task test:conformance --url http://localhost:8787
+cd packages/server
+npm run typecheck                                        # Strict TypeScript check
+npm run test:unit                                        # Unit tests (Vitest / Node)
+npm run test:workers                                     # Workerd + DO SQLite + R2 + Email tests
+RELAY_URL=http://localhost:8787 npm run test:conformance # Live conformance suite
 ```
 
-## Deploying to Deno Deploy
+## Deploying to Cloudflare Workers (Recommended)
 
-The relay is designed for [Deno Deploy](https://deno.com/deploy), which provides built-in Deno KV, global edge deployment, and automatic TLS.
+The relay is built natively for Cloudflare Workers:
 
-1. Push your fork to GitHub
-2. Go to [dash.deno.com](https://dash.deno.com/) and create a new project
-3. Link it to your GitHub repository
-4. Set the entry point to `packages/server/src/main.ts`
-5. Add environment variables in the project settings:
-   - `CHAOS_ADMIN_KEY` -- your admin password
-   - `CHAOS_ENCRYPTION_KEY` -- a strong random string (generate with `openssl rand -hex 32`)
-   - Email variables if needed: `CHAOS_EMAIL_DOMAIN`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`
-6. Deploy
+- **`ChaosRelayDO`** — SQLite-backed Durable Object storing sessions, channels, messages, responses, admin sessions, and atomic delivery claims, with alarm-driven TTL purging.
+- **WebSocket Hibernation** — long-lived client connections stay open globally without paying idle compute, with edge `{"type":"ping"}` -> `{"type":"pong"}` auto-responses.
+- **Cloudflare R2 (`chaos-attachments`)** — stores bounded inbound email attachments retrieved via ECDSA-signed endpoints.
+- **Cloudflare Email Routing & Email Sending** — native Worker `email()` MIME handler (`postal-mime`) and `EMAIL` binding for verification and threaded replies.
 
-Deno Deploy provides:
-- **Deno KV** -- persistent key-value storage, no external database needed
-- **kv.watch()** -- real-time change notifications across isolates (powers WebSocket message push)
-- **Automatic TLS** -- required for Telegram/Discord webhook callbacks
-- **Global edge** -- low latency worldwide
+### Deployment steps
 
-## Deploying with Docker
+1. Authenticate Wrangler:
+   ```bash
+   npx wrangler login
+   ```
+2. Edit `packages/server/wrangler.jsonc` to set your Worker `name`, custom domain `routes`, `CHAOS_EMAIL_DOMAIN`, and R2 bucket name.
+3. Create the R2 bucket:
+   ```bash
+   npx wrangler r2 bucket create chaos-attachments
+   ```
+4. Set required secrets:
+   ```bash
+   cd packages/server
+   npx wrangler secret put CHAOS_ADMIN_KEY
+   npx wrangler secret put CHAOS_ENCRYPTION_KEY
+   ```
+5. Deploy:
+   ```bash
+   npm run deploy
+   ```
+6. (Optional, for email channels) In the Cloudflare Dashboard under **Email Routing** for your email domain, add a catch-all rule forwarding to your deployed `chaos-relay` Worker and enable **Email Sending** for the domain.
+7. Verify your live deployment:
+   ```bash
+   curl https://your-relay.example.com/health
+   RELAY_URL=https://your-relay.example.com npm run test:conformance
+   ```
 
-A ready-made [`Dockerfile`](../packages/server/Dockerfile) and
-[`docker-compose.yml`](../packages/server/docker-compose.yml) live in
-`packages/server/`. They persist Deno KV to a `/data` volume via the
-`CHAOS_KV_PATH` variable, which the server reads at startup (`src/kv.ts`); on
-Deno Deploy that variable is unset and the managed KV is used instead. The
-container runs `deno task start`, which includes `--allow-write` so it can write
-the KV file.
+## Deploying with Docker (Optional Self-Hosting)
 
-Build from the **repo root** (the server import-maps to `../shared`) and run:
+A [`Dockerfile`](../packages/server/Dockerfile) and [`docker-compose.yml`](../packages/server/docker-compose.yml) live in `packages/server/`. They run the Workers bundle inside `workerd` via `wrangler dev --persist-to /data` on a persistent Docker volume.
+
+Build from the **repo root** and run:
 
 ```bash
 docker build -f packages/server/Dockerfile -t chaos-relay .
 docker run -d \
   -p 8787:8787 \
-  -v chaos-kv:/data \
-  -e CHAOS_ADMIN_KEY=my-secret \
-  -e CHAOS_ENCRYPTION_KEY=$(openssl rand -hex 32) \
+  -v chaos-state:/data \
+  -v "$(pwd)/packages/server/.dev.vars:/app/packages/server/.dev.vars:ro" \
   chaos-relay
 ```
 
-### Docker Compose
+Or with Docker Compose:
 
 ```bash
 docker compose -f packages/server/docker-compose.yml up -d
 ```
 
-The compose file sets `CHAOS_KV_PATH=/data/kv.sqlite` and mounts a named
-`chaos-kv` volume at `/data`, so the KV database survives restarts.
-
-## Deploying to Fly.io
-
-1. Install the [Fly CLI](https://fly.io/docs/hands-on/install-flyctl/)
-2. Create a `fly.toml`:
-
-```toml
-app = "chaos-relay"
-primary_region = "iad"
-
-[build]
-  dockerfile = "Dockerfile"
-
-[env]
-  LOG_LEVEL = "info"
-  LOG_FORMAT = "json"
-
-[http_service]
-  internal_port = 8787
-  force_https = true
-
-[mounts]
-  source = "relay_data"
-  destination = "/app/data"
-```
-
-3. Deploy:
-
-```bash
-fly launch
-fly secrets set CHAOS_ADMIN_KEY=my-secret
-fly secrets set CHAOS_ENCRYPTION_KEY=$(openssl rand -hex 32)
-fly deploy
-```
-
-## Deploying to Google Cloud Run
-
-Cloud Run runs the same container and keeps WebSocket connections open (set a long
-request timeout, up to 60 minutes). Build and push the image, then deploy:
-
-```bash
-# From the repo root
-docker build -f packages/server/Dockerfile \
-  -t REGION-docker.pkg.dev/PROJECT/chaos/relay .
-docker push REGION-docker.pkg.dev/PROJECT/chaos/relay
-
-gcloud run deploy chaos-relay \
-  --image REGION-docker.pkg.dev/PROJECT/chaos/relay \
-  --port 8787 \
-  --timeout 3600 \
-  --allow-unauthenticated \
-  --set-env-vars CHAOS_ADMIN_KEY=my-secret
-```
-
-**Persistence caveat:** Cloud Run's container filesystem is ephemeral, so a
-`CHAOS_KV_PATH` on local disk does *not* survive across revisions or cold starts.
-For durable KV on Cloud Run, mount a volume (Cloud Run supports GCS FUSE and
-network file shares) at `/data`, or prefer Deno Deploy / a persistent VPS when
-you need guaranteed durability. See [`setup-gcp.md`](./setup-gcp.md) for project
-setup.
-
-## Deploying to Other Platforms
-
-The relay server works on any platform that supports Deno. Key requirements:
-
-- **Deno runtime** with `--unstable-kv` flag
-- **Persistent storage** for Deno KV (SQLite-backed locally, managed on Deno Deploy)
-- **TLS termination** (required for Telegram/Discord webhooks)
-- **WebSocket support** (for real-time message delivery)
-
-For platforms like Railway, Render, or a plain VPS:
-
-1. Install Deno on the host
-2. Clone the repo, set environment variables, and pick a persistent KV path:
-   `export CHAOS_KV_PATH=/var/lib/chaos/kv.sqlite`
-3. Run `deno task start` from `packages/server` (it includes `--allow-write` for
-   the KV file), ideally under a `systemd` unit so it restarts on reboot, with a
-   TLS reverse proxy (see below) in front for the HTTPS webhooks require. A
-   long-lived host like this is the setup where WebSocket connections stay open
-   indefinitely, unlike serverless isolates.
-4. Set up a reverse proxy (nginx, Caddy) for TLS termination
+Put a TLS-terminating reverse proxy in front for public HTTPS URLs required by Telegram and Discord webhooks.
 
 ### Reverse Proxy (Caddy)
 
@@ -238,38 +170,30 @@ server {
 
 The `Upgrade` and `Connection` headers are required for WebSocket support.
 
-## Connecting the Extension
+## Connecting the Extension or TUI
 
 Once your relay is running:
 
-1. Open CHAOS in Chrome
-2. Go to the **Channels** view
-3. Enter your relay server URL (e.g., `https://relay.example.com`)
+1. Open CHAOS in Chrome (or launch the TUI via `npm run tui`)
+2. Go to **Channels** settings
+3. Enter your relay server URL (e.g., `https://chaos-relay.com` or `https://relay.example.com`)
 4. Click **Connect**
 
-The extension will register a session with your relay and begin using it for all channel communication. You can verify the connection by checking the relay's `/health` endpoint or admin dashboard.
+The client registers an ECDSA P-256 session with your relay and connects over WebSocket.
 
-## Admin Dashboard
+## Admin Dashboard & Monitoring
 
-Access at `https://your-relay-url/admin`. Log in with `CHAOS_ADMIN_KEY`.
-
-Features:
-- Server status overview (uptime, KV health, WebSocket connections)
-- Active sessions with their channels
-- Recent messages (last 30, with direction and content preview)
-- Session management (delete sessions and all associated channels)
-
-## Monitoring
-
-- **Health check**: `GET /health` returns server status, KV availability, WebSocket count, and uptime
-- **Admin dashboard**: Visit `/admin` (requires `CHAOS_ADMIN_KEY`) to see active sessions, channels, and recent messages
-- **Logs**: Set `LOG_FORMAT=json` for structured logging, pipe to your log aggregation system
+- **Landing + self-test console**: Visit `/` to inspect health and run a browser-based E2E self-test.
+- **Health check**: `GET /health` (fast) or `GET /health?deep=1` (live SQLite KV round-trip).
+- **Admin dashboard**: Visit `/admin` and log in with `CHAOS_ADMIN_KEY` to inspect sessions, channels, recent messages, and the SQLite KV browser.
+- **Per-user channel app**: Mint a one-time link via `POST /app/device-link` and open `/app?token=...` to manage channels without passwords.
+- **Observability**: Workers Logs are enabled in `wrangler.jsonc` (`observability.logs.enabled: true`).
 
 ## Security Considerations
 
-- Always use TLS in production -- bot tokens and API keys transit through the relay
-- Set `CHAOS_ENCRYPTION_KEY` explicitly so bot tokens are encrypted at rest in KV
-- Use `CHAOS_ADMIN_KEY` with a strong password to protect the admin dashboard
-- The relay uses ECDSA P-256 request signing for tamper-proof authenticated requests
-- Rate limiting is enforced per-endpoint -- see the [API specification](relay-api-spec.md) for limits
-- Admin cookies are HttpOnly, SameSite=Strict with 24-hour TTL
+- Always use TLS in production — bot tokens and API keys transit through the relay
+- Set `CHAOS_ENCRYPTION_KEY` explicitly so bot tokens are AES-256-GCM encrypted at rest in Durable Object SQLite
+- Use a strong random `CHAOS_ADMIN_KEY` (`openssl rand -hex 24`) to protect `/admin`
+- Authenticated client requests require ECDSA P-256 signatures (`X-Timestamp`, `X-Nonce`, `X-Signature`) with replay protection
+- Rate limiting is enforced per endpoint — see [`relay-api-spec.md`](relay-api-spec.md)
+- Admin session cookies are `HttpOnly`, `SameSite=Strict`, `Secure` (on HTTPS) with 24-hour TTL
