@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --compatibility-date 2026-11-11 --var CHAOS_PUBLIC_URL:http://localhost:8787",
     "deploy": "wrangler deploy",
     "test": "vitest run --config vitest.unit.config.ts && vitest run",
     "test:unit": "vitest run --config vitest.unit.config.ts",
@@ -17,10 +17,10 @@
     "postal-mime": "^2.7.2"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "^0.8.47",
-    "@cloudflare/workers-types": "^4.20250702.0",
+    "@cloudflare/vitest-pool-workers": "~0.19.1",
+    "@cloudflare/workers-types": "^5.20261108.1",
     "typescript": "^5.9.3",
-    "vitest": "^3.2.6",
-    "wrangler": "^4.23.0"
+    "vitest": "^4.1.12",
+    "wrangler": "^4.158.0"
   }
 }

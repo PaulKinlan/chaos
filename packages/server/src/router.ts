@@ -120,6 +120,25 @@ async function constantTimeEqual(a: string, b: string): Promise<boolean> {
   return diff === 0;
 }
 
+function getPublicBaseUrl(req: Request, url: URL): string {
+  const configured = getEnv("CHAOS_PUBLIC_URL");
+  if (configured) return configured.replace(/\/+$/, "");
+  const forwardedHost = req.headers.get("x-forwarded-host");
+  const host = forwardedHost || req.headers.get("host");
+  if (
+    host &&
+    (host.startsWith("localhost") ||
+      host.startsWith("127.0.0.1") ||
+      host.startsWith("[::1]"))
+  ) {
+    const proto = req.headers.get("x-forwarded-proto") ||
+      url.protocol.replace(/:$/, "") ||
+      "http";
+    return `${proto}://${host}`;
+  }
+  return url.origin;
+}
+
 const ADMIN_SESSION_TTL = 24 * 60 * 60 * 1000; // 24 hours
 
 async function verifyAdminSession(
@@ -767,7 +786,7 @@ export async function handleRelayRequest(
       }
       try {
         const b = await req.json() as Record<string, unknown>;
-        const base = getEnv("CHAOS_PUBLIC_URL") || url.origin;
+        const base = getPublicBaseUrl(req, url);
         const name = typeof b.name === "string" ? b.name : "";
         let result;
         switch (b.type) {
@@ -865,7 +884,7 @@ export async function handleRelayRequest(
         429,
       );
     }
-    const base = getEnv("CHAOS_PUBLIC_URL") || url.origin;
+    const base = getPublicBaseUrl(req, url);
     const link = await mintDeviceLink(session.userId, base);
     if (!link) return errorResponse("KV unavailable", 503);
     return jsonResponse(link);
@@ -1111,7 +1130,7 @@ export async function handleRelayRequest(
       }
 
       const channelId = crypto.randomUUID();
-      const serverBaseUrl = getEnv("CHAOS_PUBLIC_URL") || url.origin;
+      const serverBaseUrl = getPublicBaseUrl(req, url);
 
       const { botUsername, webhookSecret } = await registerTelegramBot(
         session.userId,
@@ -1175,7 +1194,7 @@ export async function handleRelayRequest(
       }
 
       const channelId = crypto.randomUUID();
-      const serverBaseUrl = getEnv("CHAOS_PUBLIC_URL") || url.origin;
+      const serverBaseUrl = getPublicBaseUrl(req, url);
 
       const { botUsername, webhookSecret } = await registerDiscordBot(
         session.userId,
@@ -1254,7 +1273,7 @@ export async function handleRelayRequest(
       }
 
       const channelId = crypto.randomUUID();
-      const serverBaseUrl = getEnv("CHAOS_PUBLIC_URL") || url.origin;
+      const serverBaseUrl = getPublicBaseUrl(req, url);
 
       const { inboundAddress, verificationToken } = await registerEmailChannel(
         session.userId,
@@ -1336,7 +1355,7 @@ export async function handleRelayRequest(
       await addChannel(session.userId, channel);
 
       const webhookUrl = channel.type === "webhook"
-        ? `${url.origin}/webhook/${channel.id}?token=${
+        ? `${getPublicBaseUrl(req, url)}/webhook/${channel.id}?token=${
           channel.metadata["webhookSecret"]
         }`
         : undefined;

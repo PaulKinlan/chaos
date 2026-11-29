@@ -29,4 +29,4 @@ VOLUME ["/data"]
 
 EXPOSE 8787
 
-CMD ["npx", "wrangler", "dev", "--ip", "0.0.0.0", "--port", "8787", "--persist-to", "/data"]
+CMD ["npx", "wrangler", "dev", "--ip", "0.0.0.0", "--port", "8787", "--compatibility-date", "2026-11-11", "--persist-to", "/data"]
