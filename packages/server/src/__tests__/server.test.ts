@@ -127,6 +127,38 @@ describe("server integration tests", () => {
     expect(body.responses[0].content).toBe("Agent response here");
   });
 
+  test("POST /webhook/:channelId with challenge echoes challenge without storing a message", async () => {
+    const resp = await relay.request(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "challenge",
+        from: "https://stevekrouse.com/_fabric",
+        challenge: "tok-123",
+      }),
+    });
+    expect(resp.status).toBe(200);
+    const body = (await resp.json()) as { ok: boolean; challenge: string };
+    expect(body).toEqual({ ok: true, challenge: "tok-123" });
+
+    const msgsResp = await relay.authRequest(apiKey, "/messages");
+    const msgsBody = (await msgsResp.json()) as { messages: unknown[] };
+    expect(msgsBody.messages).toHaveLength(1);
+  });
+
+  test("POST /webhook/:channelId with challenge and bad token returns 401", async () => {
+    const resp = await relay.request(`/webhook/${channelId}?token=wrong-token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "challenge",
+        from: "https://stevekrouse.com/_fabric",
+        challenge: "tok-123",
+      }),
+    });
+    expect(resp.status).toBe(401);
+  });
+
   test("POST /webhook/:channelId with bad token returns 401", async () => {
     const resp = await relay.request(`/webhook/${channelId}?token=wrong-token`, {
       method: "POST",

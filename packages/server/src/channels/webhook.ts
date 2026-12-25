@@ -53,6 +53,20 @@ export async function handleWebhook(
   try {
     if (contentType.includes("application/json")) {
       const body = await req.json();
+      if (
+        body &&
+        typeof body === "object" &&
+        !Array.isArray(body) &&
+        (body as Record<string, unknown>).type === "challenge" &&
+        typeof (body as Record<string, unknown>).challenge === "string"
+      ) {
+        const challenge = (body as Record<string, unknown>).challenge as string;
+        logger.info("webhook", "Answered webhook challenge", { channelId });
+        return new Response(JSON.stringify({ ok: true, challenge }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       content = typeof body === "string" ? body : JSON.stringify(body);
       metadata = { raw: body };
     } else if (contentType.includes("application/x-www-form-urlencoded")) {
