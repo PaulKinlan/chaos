@@ -1,0 +1,14 @@
+{
+  "name": "chaos",
+  "owner": {
+    "name": "Paul Kinlan",
+    "url": "https://github.com/PaulKinlan"
+  },
+  "plugins": [
+    {
+      "name": "chaos",
+      "source": "./plugins/chaos",
+      "description": "Bridge AI agents to Telegram, Discord, email, and inbound webhooks via a CHAOS relay server with ECDSA P-256 signing."
+    }
+  ]
+}

@@ -51,6 +51,20 @@ This repository is an npm workspaces monorepo (`Node.js 22+`):
 | `@chaos/web` | [`packages/web`](packages/web) | Public web frontend package. |
 | `@chaos/demo-cli` | [`packages/demo-cli`](packages/demo-cli) | Example CLI consumer of `@chaos/sdk`. |
 | `@chaos/demo-web` | [`packages/demo-web`](packages/demo-web) | Example Vite web consumer of `@chaos/sdk`. |
+| **Agent Plugin** | [`plugins/chaos`](plugins/chaos) | Multi-client plugin for **Antigravity**, **Claude Code**, and **Codex** (`/chaos:connect`, `/chaos:inbox`, `/chaos:manage`, `/chaos:doctor`). |
+
+---
+
+## Coding Agent Plugin (`plugins/chaos`)
+
+Connect AI coding agents directly to `https://chaos-relay.com` (Telegram, Discord, email, and inbound webhooks) with zero dependencies:
+
+- **Antigravity (`agy`):** `agy plugin install https://github.com/PaulKinlan/chaos/tree/main/plugins/chaos`
+- **Claude Code:** `/plugin marketplace add PaulKinlan/chaos` then `/plugin install chaos@chaos`
+- **Codex (Agent Plugins 1.0.0):** load `plugins/chaos` (`plugin.json` + `mcp.json`)
+- **Pi:** `pi install pi-chaos-relay` (standalone native extension in [PaulKinlan/pi-chaos-relay](https://github.com/PaulKinlan/pi-chaos-relay))
+
+Commands: `/chaos:connect`, `/chaos:inbox`, `/chaos:manage`, `/chaos:doctor`. See [`plugins/chaos/README.md`](plugins/chaos/README.md) for the MCP App dashboard, App WebSocket sidecar, and security model.
 
 ---
 
@@ -170,6 +184,7 @@ See [`packages/server/README.md`](packages/server/README.md) and [`docs/relay-se
 ```bash
 npm run typecheck    # TypeScript strict check across all workspace packages
 npm test             # Run all package test suites (extension, sdk, demo-cli, server unit + workerd)
+npm run test:plugin  # Run zero-dependency unit & MCP integration tests for plugins/chaos
 npm run build        # Build SDK, extension, demo-cli, demo-web, and tui
 ```
 

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "chaos",
+  "displayName": "CHAOS Relay",
+  "version": "2.0.0",
+  "description": "Bridge AI agents to Telegram, Discord, email, and inbound webhooks via a CHAOS relay server with ECDSA P-256 signing.",
+  "author": {
+    "name": "Paul Kinlan",
+    "url": "https://github.com/PaulKinlan"
+  },
+  "homepage": "https://github.com/PaulKinlan/chaos/tree/main/plugins/chaos",
+  "repository": "https://github.com/PaulKinlan/chaos",
+  "license": "Apache-2.0",
+  "keywords": [
+    "chaos",
+    "relay",
+    "webhook",
+    "telegram",
+    "discord",
+    "email",
+    "mcp"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "CHAOS Relay",
+        "shortDescription": "Connect your agent to Telegram, Discord, email, and webhooks",
+        "defaultPrompt": "Check my CHAOS relay status or connect a new channel."
+      }
+    }
+  }
+}
