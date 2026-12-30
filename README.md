@@ -43,28 +43,16 @@ This repository is an npm workspaces monorepo (`Node.js 22+`):
 | Package | Path | Description |
 |---------|------|-------------|
 | `@chaos/extension` | [`packages/extension`](packages/extension) | Manifest V3 Chrome extension built with Vite, Lit Web Components, Preact Signals, OPFS memory, and 69+ tools. |
-| `@chaos/server` | [`packages/server`](packages/server) | Cloudflare Workers relay server (`ChaosRelayDO` SQLite + WebSocket Hibernation, R2 attachments, Cloudflare Email Routing/Sending, MCP server, `/app` & `/admin` UIs). See [`packages/server/README.md`](packages/server/README.md). |
-| `@chaos/shared` | [`packages/shared`](packages/shared) | Shared TypeScript protocol and domain types (`ChannelConfig`, `ChannelMessage`, `ChannelResponse`, skills, etc.) used across clients and server. |
+| `@chaos/shared` | [`packages/shared`](packages/shared) | Shared TypeScript protocol and domain types (`ChannelConfig`, `ChannelMessage`, `ChannelResponse`, skills, etc.). |
 | `@chaos/sdk` | [`packages/sdk`](packages/sdk) | Standalone runtime-agnostic CHAOS agent SDK (`agent-do` loop, stores, relay connections, services). |
-| `chaos-relay-server` | [`packages/relay-cli`](packages/relay-cli) | Thin `npx` launcher for running or deploying the Cloudflare Workers relay via Wrangler. |
 | `@chaos/tui` | [`packages/tui`](packages/tui) | Terminal UI client built with Ink and React (`npm run tui`), with relay channel management and local tools. |
 | `@chaos/web` | [`packages/web`](packages/web) | Public web frontend package. |
 | `@chaos/demo-cli` | [`packages/demo-cli`](packages/demo-cli) | Example CLI consumer of `@chaos/sdk`. |
 | `@chaos/demo-web` | [`packages/demo-web`](packages/demo-web) | Example Vite web consumer of `@chaos/sdk`. |
-| **Agent Plugin** | [`plugins/chaos`](plugins/chaos) | Multi-client plugin for **Antigravity**, **Claude Code**, and **Codex** (`/chaos:connect`, `/chaos:inbox`, `/chaos:manage`, `/chaos:doctor`). |
 
----
-
-## Coding Agent Plugin (`plugins/chaos`)
-
-Connect AI coding agents directly to `https://chaos-relay.com` (Telegram, Discord, email, and inbound webhooks) with zero dependencies:
-
-- **Antigravity (`agy`):** `agy plugin install https://github.com/PaulKinlan/chaos/tree/main/plugins/chaos`
-- **Claude Code:** `/plugin marketplace add PaulKinlan/chaos` then `/plugin install chaos@chaos`
-- **Codex (Agent Plugins 1.0.0):** load `plugins/chaos` (`plugin.json` + `mcp.json`)
-- **Pi:** `pi install pi-chaos-relay` (standalone native extension in [PaulKinlan/pi-chaos-relay](https://github.com/PaulKinlan/pi-chaos-relay))
-
-Commands: `/chaos:connect`, `/chaos:inbox`, `/chaos:manage`, `/chaos:doctor`. See [`plugins/chaos/README.md`](plugins/chaos/README.md) for the MCP App dashboard, App WebSocket sidecar, and security model.
+> **Relay server & coding-agent plugins have moved:**
+> - **Cloudflare Workers Relay Server (`chaos-relay.com`):** [PaulKinlan/chaos-relay](https://github.com/PaulKinlan/chaos-relay) (includes `packages/relay-cli`, homepage, docs, and self-hosting).
+> - **Coding Agent Plugins (Antigravity, Claude Code, Codex, Pi):** [PaulKinlan/chaos-relay-plugins](https://github.com/PaulKinlan/chaos-relay-plugins) (`/chaos:connect`, `/chaos:inbox`, `/chaos:manage`, `/chaos:doctor`).
 
 ---
 
@@ -183,8 +171,7 @@ See [`packages/server/README.md`](packages/server/README.md) and [`docs/relay-se
 
 ```bash
 npm run typecheck    # TypeScript strict check across all workspace packages
-npm test             # Run all package test suites (extension, sdk, demo-cli, server unit + workerd)
-npm run test:plugin  # Run zero-dependency unit & MCP integration tests for plugins/chaos
+npm test             # Run all package test suites (extension, sdk, demo-cli)
 npm run build        # Build SDK, extension, demo-cli, demo-web, and tui
 ```
 

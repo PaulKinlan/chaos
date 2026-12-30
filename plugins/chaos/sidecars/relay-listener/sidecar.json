@@ -1,7 +1,0 @@
-{
-  "display_name": "CHAOS Relay Push Listener",
-  "description": "Maintains a WebSocket connection to your CHAOS relay and starts an Antigravity conversation when inbound messages arrive.",
-  "command": "node",
-  "args": ["listener.mjs"],
-  "restart_policy": "on-failure"
-}
