@@ -38,7 +38,7 @@ See [docs/architecture.md](docs/architecture.md) for the full technical architec
 
 ## Monorepo Packages
 
-This repository is an npm workspaces monorepo (`Node.js 22+`):
+This repository is an npm workspaces monorepo (`Node.js 22.12+`):
 
 | Package | Path | Description |
 |---------|------|-------------|
@@ -79,7 +79,7 @@ This repository is an npm workspaces monorepo (`Node.js 22+`):
 ## Getting Started
 
 ### Prerequisites
-- **Node.js 22+** and npm 10+
+- **Node.js 22.12+** and npm 10+
 - **Google Chrome** (for the extension)
 - A **Cloudflare account** (optional — only needed to deploy your own relay server)
 
