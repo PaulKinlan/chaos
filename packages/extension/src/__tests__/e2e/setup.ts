@@ -17,14 +17,14 @@ const EXTENSION_PATH = path.resolve(__dirname, '../../../dist');
 /**
  * Check if a Chrome/Chromium binary is available AND the extension is built.
  */
-export function isChromeAvailable(): boolean {
+export async function isChromeAvailable(): Promise<boolean> {
   // Check extension is built
   if (!fs.existsSync(path.join(EXTENSION_PATH, 'manifest.json'))) {
     return false;
   }
 
   try {
-    const browserPath = puppeteer.executablePath();
+    const browserPath = await puppeteer.executablePath();
     if (browserPath && fs.existsSync(browserPath)) return true;
   } catch {
     // Fall through
@@ -51,7 +51,7 @@ export interface ExtensionContext {
  */
 export async function launchWithExtension(): Promise<ExtensionContext> {
   const browser = await puppeteer.launch({
-    headless: 'new' as never,
+    headless: true,
     args: [
       `--disable-extensions-except=${EXTENSION_PATH}`,
       `--load-extension=${EXTENSION_PATH}`,

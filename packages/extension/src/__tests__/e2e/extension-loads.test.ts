@@ -4,8 +4,7 @@
  * Smoke tests to verify the extension loads correctly:
  * - Service worker is active
  * - App page is accessible
- * - Dashboard page is accessible
- * - Popup is accessible
+ * - Toolbar action is registered
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -16,7 +15,7 @@ import {
   type ExtensionContext,
 } from './setup.js';
 
-const SKIP = !isChromeAvailable();
+const SKIP = !(await isChromeAvailable());
 
 describe.skipIf(SKIP)('Extension loads', () => {
   let ctx: ExtensionContext;
@@ -61,15 +60,11 @@ describe.skipIf(SKIP)('Extension loads', () => {
     }
   }, 15000);
 
-  it('should load the popup page', async () => {
-    const page = await ctx.browser.newPage();
-    try {
-      const url = extensionUrl(ctx.extensionId, 'popup.html');
-      const response = await page.goto(url, { waitUntil: 'domcontentloaded' });
-      expect(response).not.toBeNull();
-      expect(response!.status()).toBe(200);
-    } finally {
-      await page.close();
-    }
-  }, 15000);
+  it('should handle toolbar clicks in the service worker', async () => {
+    const target = await ctx.browser.waitForTarget(
+      (t) => t.type() === 'service_worker' && t.url().includes(ctx.extensionId),
+    );
+    const worker = await target.worker();
+    expect(await worker?.evaluate(() => chrome.action.onClicked.hasListeners())).toBe(true);
+  });
 });

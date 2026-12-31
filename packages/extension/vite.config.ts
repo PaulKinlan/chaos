@@ -2,7 +2,7 @@ import { defineConfig } from 'vite';
 import { crx } from '@crxjs/vite-plugin';
 import manifest from './manifest.json';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   define: {
     '__CHAOS_DEFAULT_RELAY_URL__': JSON.stringify(process.env.VITE_RELAY_URL || 'https://chaos-relay.com'),
   },
@@ -30,7 +30,7 @@ export default defineConfig({
     exclude: [
       'node_modules/**',
       'dist/**',
-      'src/__tests__/e2e/**',
+      ...(mode === 'e2e' ? [] : ['src/__tests__/e2e/**']),
     ],
   },
-});
+}));

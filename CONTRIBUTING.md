@@ -4,7 +4,7 @@ Thanks for your interest in contributing to CHAOS - Chrome Agent OS.
 
 ## Prerequisites
 
-- **Node.js 22+** (covers the extension, SDK, TUI, and Cloudflare Workers relay server via Wrangler)
+- **Node.js 22.12+** (covers the extension, SDK, TUI, and Cloudflare Workers relay server via Wrangler)
 - **Chrome** (for loading the extension)
 
 ## Setup
@@ -61,7 +61,7 @@ npx vitest --exclude src/__tests__/e2e/
 
 # E2E tests (requires a build first)
 npm run build
-npx vitest run src/__tests__/e2e/
+npm run test:e2e
 ```
 
 Server tests (Cloudflare Workers + Vitest):
